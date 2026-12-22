@@ -1,0 +1,1402 @@
+mod ai;
+mod capture;
+mod clipboard;
+mod config;
+mod feedback;
+mod ocr;
+mod permissions;
+mod window;
+
+use ai::{
+    AiImageEditRequest, AiImageEditResult, AiStreamRequest, InplaceTranslateRequest,
+    InplaceTranslateResult, fetch_models, run_ai_image_edit, run_ai_stream, test_connection,
+    translate_ocr_blocks,
+};
+use base64::Engine as _;
+use capture::{
+    CaptureStore, CapturedMonitor, GlobalRect, OverlayMonitorInfo, PinnedImagePayload,
+    encode_fast_png, encode_jpeg_base64,
+};
+use config::{AiProfile, AppConfig, ClipboardPolicy, ShortcutsConfig, ThemeMode, load_config, save_config};
+use permissions::PermissionStatus;
+use parking_lot::Mutex;
+use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State, Theme, WindowEvent};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt as AutostartExt};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PreviewPayload {
+    pub image_data_url: String,
+    pub original_image_url: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct OcrPopupPayload {
+    pub engine: String,
+    pub text: String,
+}
+
+pub struct AppState {
+    pub config: Mutex<AppConfig>,
+    pub capture: CaptureStore,
+    pub overlay_active: Arc<AtomicBool>,
+    pub preview_payload: Mutex<Option<PreviewPayload>>,
+    pub ocr_popup_payload: Mutex<Option<OcrPopupPayload>>,
+}
+
+#[cfg(target_os = "macos")]
+fn os_left_mouse_down() -> Option<bool> {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceButtonState(state_id: i32, button: u32) -> bool;
+    }
+    // kCGEventSourceStateCombinedSessionState = 0, kCGMouseButtonLeft = 0
+    Some(unsafe { CGEventSourceButtonState(0, 0) })
+}
+
+#[cfg(target_os = "windows")]
+fn os_left_mouse_down() -> Option<bool> {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetAsyncKeyState(v_key: i32) -> i16;
+    }
+    // VK_LBUTTON = 0x01; high bit (0x8000) set means currently pressed
+    Some(unsafe { (GetAsyncKeyState(0x01) as u16 & 0x8000) != 0 })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn os_left_mouse_down() -> Option<bool> {
+    None
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct OverlayCursorEvent {
+    session_id: u64,
+    lx: f64,
+    ly: f64,
+    left_down: Option<bool>,
+}
+
+/// Industry-standard OS-level hardware cursor & focus driver for overlays:
+/// Runs ONLY while overlays are visible (~8ms / 120Hz, zero CPU when idle/closed).
+/// 1. Automatically focuses whichever monitor's overlay the cursor enters (multi-screen).
+/// 2. Drives crosshair / magnifier / drag updates / stuck-drag release directly from OS hardware cursor
+///    so macOS WKWebView can NEVER freeze the first click-drag!
+fn spawn_overlay_focus_watcher(
+    app: AppHandle,
+    monitors: Vec<CapturedMonitor>,
+    initial_idx: usize,
+    session_id: u64,
+    active_flag: Arc<AtomicBool>,
+) {
+    active_flag.store(true, Ordering::SeqCst);
+    std::thread::spawn(move || {
+        let mut last_idx = initial_idx;
+        let mut last_pos: Option<(i32, i32)> = None;
+        let mut last_down: Option<bool> = None;
+
+        while active_flag.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+            if !active_flag.load(Ordering::SeqCst) {
+                break;
+            }
+            let left_down = os_left_mouse_down();
+            let is_down = left_down.unwrap_or(false);
+
+            let Some((gx, gy)) = current_cursor_logical(&app, &monitors) else {
+                continue;
+            };
+            let pos_i = (gx.round() as i32, gy.round() as i32);
+            if last_pos == Some(pos_i) && last_down == left_down {
+                continue;
+            }
+            last_pos = Some(pos_i);
+            last_down = left_down;
+
+            let cur_idx = monitors
+                .iter()
+                .position(|m| {
+                    gx >= m.log_x
+                        && gx < (m.log_x + m.log_w)
+                        && gy >= m.log_y
+                        && gy < (m.log_y + m.log_h)
+                })
+                .unwrap_or(last_idx);
+
+            // Never steal focus while user is actively holding left mouse button (cross-monitor drag)
+            if !is_down && cur_idx != last_idx {
+                let prev_label = format!("overlay-{last_idx}");
+                let _ = app.emit_to(&prev_label, "overlay-cursor-leave", session_id);
+                last_idx = cur_idx;
+                let label = format!("overlay-{cur_idx}");
+                if let Some(win) = app.get_webview_window(&label) {
+                    let _ = win.set_focus();
+                    window::activate_macos_overlay_window(&win);
+                }
+            }
+
+            // Emit to the active monitor (or drag-origin monitor while holding left button)
+            let target_idx = if is_down { last_idx } else { cur_idx };
+            if let Some(m) = monitors.get(target_idx) {
+                let label = format!("overlay-{target_idx}");
+                let _ = app.emit_to(
+                    &label,
+                    "overlay-cursor",
+                    OverlayCursorEvent {
+                        session_id,
+                        lx: gx - m.log_x,
+                        ly: gy - m.log_y,
+                        left_down,
+                    },
+                );
+            }
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn macos_cursor_logical_point() -> Option<(i32, i32)> {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventCreate(source: *const c_void) -> *const c_void;
+        fn CGEventGetLocation(event: *const c_void) -> CGPoint;
+        fn CFRelease(cf: *const c_void);
+    }
+
+    unsafe {
+        let ev = CGEventCreate(std::ptr::null());
+        if ev.is_null() {
+            return None;
+        }
+        let pt = CGEventGetLocation(ev);
+        CFRelease(ev);
+        Some((pt.x.round() as i32, pt.y.round() as i32))
+    }
+}
+
+fn current_cursor_logical(app: &AppHandle, monitors: &[CapturedMonitor]) -> Option<(f64, f64)> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (app, monitors);
+        macos_cursor_logical_point().map(|(x, y)| (x as f64, y as f64))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        app.cursor_position().ok().and_then(|c| {
+            monitors.iter().find_map(|m| {
+                if c.x >= m.phys_x as f64
+                    && c.x < (m.phys_x as f64 + m.phys_w as f64)
+                    && c.y >= m.phys_y as f64
+                    && c.y < (m.phys_y as f64 + m.phys_h as f64)
+                {
+                    Some((
+                        m.log_x + (c.x - m.phys_x as f64) / m.scale_factor,
+                        m.log_y + (c.y - m.phys_y as f64) / m.scale_factor,
+                    ))
+                } else {
+                    None
+                }
+            })
+        })
+    }
+}
+
+fn find_active_monitor_index(app: &AppHandle, monitors: &[CapturedMonitor]) -> usize {
+    if let Some((cx, cy)) = current_cursor_logical(app, monitors) {
+        if let Some(idx) = monitors.iter().position(|m| {
+            cx >= m.log_x && cx < (m.log_x + m.log_w) && cy >= m.log_y && cy < (m.log_y + m.log_h)
+        }) {
+            return idx;
+        }
+    }
+    0
+}
+
+fn trigger_region_capture(app: &AppHandle) -> Result<(), String> {
+    if !permissions::check_permissions().all_granted {
+        let _ = window::open_settings_window(app);
+        return Err("请先授予录屏与系统录音权限后再使用截屏".into());
+    }
+    let state = app.state::<AppState>();
+    let monitors = state.capture.capture_all_screens()?;
+    let cursor_log = current_cursor_logical(app, &monitors);
+    let active_idx = find_active_monitor_index(app, &monitors);
+
+    // Show overlays IMMEDIATELY without waiting for slow OS window enumeration
+    let session_id = window::show_all_overlay_windows(app, &monitors, &[], active_idx, cursor_log, None)?;
+
+    // Enumerate visible windows asynchronously in background for Space window-pick mode
+    let app_bg = app.clone();
+    let monitors_bg = monitors.clone();
+    std::thread::spawn(move || {
+        let st = app_bg.state::<AppState>();
+        let wins = st.capture.snapshot_visible_windows(&monitors_bg);
+        let _ = app_bg.emit("overlay-windows", &wins);
+    });
+
+    spawn_overlay_focus_watcher(
+        app.clone(),
+        monitors,
+        active_idx,
+        session_id,
+        state.overlay_active.clone(),
+    );
+    Ok(())
+}
+
+fn trigger_fullscreen_capture(app: &AppHandle) -> Result<(), String> {
+    if !permissions::check_permissions().all_granted {
+        let _ = window::open_settings_window(app);
+        return Err("请先授予录屏与系统录音权限后再使用截屏".into());
+    }
+    let state = app.state::<AppState>();
+    let monitors = state.capture.capture_all_screens()?;
+    let cursor_log = current_cursor_logical(app, &monitors);
+    let active_idx = find_active_monitor_index(app, &monitors);
+    let active = &monitors[active_idx];
+    let full_rect = GlobalRect {
+        x: active.log_x,
+        y: active.log_y,
+        w: active.log_w,
+        h: active.log_h,
+    };
+
+    let session_id = window::show_all_overlay_windows(app, &monitors, &[], active_idx, cursor_log, Some(full_rect))?;
+
+    let app_bg = app.clone();
+    let monitors_bg = monitors.clone();
+    std::thread::spawn(move || {
+        let st = app_bg.state::<AppState>();
+        let wins = st.capture.snapshot_visible_windows(&monitors_bg);
+        let _ = app_bg.emit("overlay-windows", &wins);
+    });
+
+    spawn_overlay_focus_watcher(
+        app.clone(),
+        monitors,
+        active_idx,
+        session_id,
+        state.overlay_active.clone(),
+    );
+    Ok(())
+}
+
+/// Normalize OS-specific modifier aliases (Cmd/Option/Win/Windows/Ctrl) into
+/// canonical tokens understood by `tauri-plugin-global-shortcut` across macOS, Windows, and Linux.
+fn normalize_shortcut(raw: &str) -> String {
+    raw.split('+')
+        .map(|part| {
+            let trimmed = part.trim();
+            match trimmed.to_ascii_lowercase().as_str() {
+                "cmd" | "command" | "⌘" | "win" | "windows" | "meta" | "super" => "Super".to_string(),
+                "option" | "opt" | "⌥" | "alt" => "Alt".to_string(),
+                "ctrl" | "control" | "⌃" => "Control".to_string(),
+                "shift" | "⇧" => "Shift".to_string(),
+                "cmdorctrl" | "commandorcontrol" => "CommandOrControl".to_string(),
+                _ => trimmed.to_string(),
+            }
+        })
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+fn register_shortcuts(app: &AppHandle, cfg: &AppConfig) {
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+
+    let reg = |accel: &str, action: &'static str| {
+        let normalized = normalize_shortcut(accel);
+        if normalized.is_empty() {
+            return;
+        }
+        let app_handle = app.clone();
+        let _ = gs.on_shortcut(normalized.as_str(), move |_app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                let h = app_handle.clone();
+                tauri::async_runtime::spawn_blocking(move || match action {
+                    "region" => {
+                        let _ = trigger_region_capture(&h);
+                    }
+                    "fullscreen" => {
+                        let _ = trigger_fullscreen_capture(&h);
+                    }
+                    "quick_chat" => {
+                        let _ = window::toggle_quick_chat_window(&h);
+                    }
+                    "quick_translate" => {
+                        let _ = window::toggle_quick_translate_window(&h);
+                    }
+                    _ => {}
+                });
+            }
+        });
+    };
+
+    reg(&cfg.shortcuts.region_capture, "region");
+    reg(&cfg.shortcuts.fullscreen_capture, "fullscreen");
+    if cfg.ai_enabled {
+        reg(&cfg.shortcuts.quick_chat, "quick_chat");
+        reg(&cfg.shortcuts.quick_translate, "quick_translate");
+    }
+}
+
+fn build_tray_menu(app: &AppHandle, ai_enabled: bool) -> Result<Menu<tauri::Wry>, tauri::Error> {
+    let item_region = MenuItem::with_id(app, "region", "自定义区域截图", true, None::<&str>)?;
+    let item_full = MenuItem::with_id(app, "fullscreen", "全屏截图", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let item_settings = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let item_quit = MenuItem::with_id(app, "quit", "退出 TransShotX", true, None::<&str>)?;
+
+    if ai_enabled {
+        let item_chat = MenuItem::with_id(app, "quick_chat", "快速 AI 对话", true, None::<&str>)?;
+        let item_quick = MenuItem::with_id(app, "quick", "临时文本翻译", true, None::<&str>)?;
+        Menu::with_items(
+            app,
+            &[
+                &item_region,
+                &item_full,
+                &item_chat,
+                &item_quick,
+                &sep1,
+                &item_settings,
+                &sep2,
+                &item_quit,
+            ],
+        )
+    } else {
+        Menu::with_items(
+            app,
+            &[
+                &item_region,
+                &item_full,
+                &sep1,
+                &item_settings,
+                &sep2,
+                &item_quit,
+            ],
+        )
+    }
+}
+
+fn sync_tray_menu(app: &AppHandle, ai_enabled: bool) {
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        if let Ok(menu) = build_tray_menu(app, ai_enabled) {
+            let _ = tray.set_menu(Some(menu));
+        }
+    }
+    if !ai_enabled {
+        if let Some(w) = app.get_webview_window("quick-chat") {
+            let _ = w.hide();
+        }
+        if let Some(w) = app.get_webview_window("quick-translate") {
+            let _ = w.hide();
+        }
+    }
+}
+
+fn apply_theme_to_windows(app: &AppHandle, theme: &ThemeMode) {
+    let tauri_theme = match theme {
+        ThemeMode::Light => Some(Theme::Light),
+        ThemeMode::Dark => Some(Theme::Dark),
+        ThemeMode::System => None,
+    };
+    for (_label, win) in app.webview_windows() {
+        let _ = win.set_theme(tauri_theme);
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct UpdateCheckResult {
+    current_version: String,
+    latest_version: String,
+    has_update: bool,
+    release_url: Option<String>,
+    message: String,
+}
+
+#[tauri::command]
+fn preview_clipboard_sound(sound_name: String) {
+    feedback::play_sound(&sound_name);
+}
+
+#[tauri::command]
+fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+fn get_autostart_enabled(app: AppHandle) -> bool {
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[tauri::command]
+fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let al = app.autolaunch();
+    if enabled {
+        al.enable().map_err(|e| format!("开启开机自启失败: {e}"))?;
+    } else {
+        al.disable().map_err(|e| format!("关闭开机自启失败: {e}"))?;
+    }
+    Ok(al.is_enabled().unwrap_or(enabled))
+}
+
+#[tauri::command]
+fn open_config_dir() -> Result<(), String> {
+    let path = config::config_path();
+    let dir = path
+        .parent()
+        .ok_or_else(|| "无法定位配置目录".to_string())?;
+    let _ = fs::create_dir_all(dir);
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| format!("打开目录失败: {e}"))?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| format!("打开目录失败: {e}"))?;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| format!("打开目录失败: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn check_for_updates() -> Result<UpdateCheckResult, String> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .user_agent("TransShotX-Updater")
+        .build()
+        .map_err(|e| format!("网络初始化失败: {e}"))?;
+
+    let url = "https://api.github.com/repos/luopc1218/TransShotX/releases/latest";
+    let resp = match client.get(url).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            return Ok(UpdateCheckResult {
+                current_version: current.clone(),
+                latest_version: current,
+                has_update: false,
+                release_url: None,
+                message: format!("网络检查失败，请稍后重试（{e}）"),
+            });
+        }
+    };
+
+    if resp.status().as_u16() == 404 {
+        return Ok(UpdateCheckResult {
+            current_version: current.clone(),
+            latest_version: current.clone(),
+            has_update: false,
+            release_url: None,
+            message: format!("当前已是最新版本 (v{current})"),
+        });
+    }
+
+    if !resp.status().is_success() {
+        return Ok(UpdateCheckResult {
+            current_version: current.clone(),
+            latest_version: current,
+            has_update: false,
+            release_url: None,
+            message: format!("检查更新服务暂时不可用 (HTTP {})", resp.status()),
+        });
+    }
+
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析更新信息失败: {e}"))?;
+    let tag = body["tag_name"]
+        .as_str()
+        .unwrap_or(&current)
+        .trim_start_matches('v')
+        .to_string();
+    let html_url = body["html_url"].as_str().map(|s| s.to_string());
+    let has_update = tag != current && !tag.is_empty();
+
+    Ok(UpdateCheckResult {
+        current_version: current.clone(),
+        latest_version: tag.clone(),
+        has_update,
+        release_url: html_url,
+        message: if has_update {
+            format!("发现新版本 v{tag}（当前 v{current}）")
+        } else {
+            format!("当前已是最新版本 (v{current})")
+        },
+    })
+}
+
+#[tauri::command]
+fn check_system_permissions() -> PermissionStatus {
+    permissions::check_permissions()
+}
+
+#[tauri::command]
+fn request_system_permission(kind: String) -> PermissionStatus {
+    permissions::request_permission(&kind)
+}
+
+#[tauri::command]
+fn get_default_shortcuts() -> ShortcutsConfig {
+    ShortcutsConfig::default()
+}
+
+#[tauri::command]
+fn get_config(state: State<AppState>) -> AppConfig {
+    state.config.lock().clone()
+}
+
+#[tauri::command]
+fn update_config(app: AppHandle, state: State<AppState>, config: AppConfig) -> Result<(), String> {
+    save_config(&config)?;
+    register_shortcuts(&app, &config);
+    apply_theme_to_windows(&app, &config.theme);
+    sync_tray_menu(&app, config.ai_enabled);
+    let _ = app.emit("config-updated", &config);
+    *state.config.lock() = config;
+    Ok(())
+}
+
+#[tauri::command]
+async fn fetch_ai_models(profile: AiProfile) -> Result<Vec<String>, String> {
+    fetch_models(&profile).await
+}
+
+#[tauri::command]
+async fn test_ai_profile(profile: AiProfile) -> Result<String, String> {
+    test_connection(&profile).await
+}
+
+#[tauri::command]
+async fn start_region_capture(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || trigger_region_capture(&app))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
+async fn start_fullscreen_capture(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || trigger_fullscreen_capture(&app))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
+fn open_quick_chat(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+    if !state.config.lock().ai_enabled {
+        return Ok(());
+    }
+    window::toggle_quick_chat_window(&app)
+}
+
+#[tauri::command]
+fn open_quick_translate(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+    if !state.config.lock().ai_enabled {
+        return Ok(());
+    }
+    window::toggle_quick_translate_window(&app)
+}
+
+#[tauri::command]
+fn open_settings(app: AppHandle, tab: Option<String>) -> Result<(), String> {
+    window::open_settings_window(&app)?;
+    if let Some(t) = tab {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.emit("settings-navigate", t);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn render_blur_patch(
+    app: AppHandle,
+    gx: f64,
+    gy: f64,
+    gw: f64,
+    gh: f64,
+    pad: f64,
+    style: String,
+    strength: u32,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        state
+            .capture
+            .render_blur_patch(gx, gy, gw, gh, pad, &style, strength)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
+fn sample_magnifier(state: State<AppState>, idx: usize, lx: f64, ly: f64) -> tauri::ipc::Response {
+    const RADIUS: i32 = 10;
+    const SIDE: usize = (RADIUS * 2 + 1) as usize; // 21x21
+    let mut buf = vec![0u8; SIDE * SIDE * 4];
+
+    let list = state.capture.captured_monitors.lock();
+    if let Some(m) = list.get(idx) {
+        let cx = (lx * m.scale_factor).round() as i32;
+        let cy = (ly * m.scale_factor).round() as i32;
+        let w = m.phys_w as i32;
+        let h = m.phys_h as i32;
+        let raw = m.rgba.as_raw();
+        let stride = (m.phys_w as usize) * 4;
+
+        for dy in -RADIUS..=RADIUS {
+            let py = cy + dy;
+            let row_out = ((dy + RADIUS) as usize) * SIDE * 4;
+            if py < 0 || py >= h {
+                for dx in 0..SIDE {
+                    buf[row_out + dx * 4 + 3] = 255;
+                }
+                continue;
+            }
+            let row_in = (py as usize) * stride;
+            for dx in -RADIUS..=RADIUS {
+                let px = cx + dx;
+                let dst = row_out + ((dx + RADIUS) as usize) * 4;
+                if px < 0 || px >= w {
+                    buf[dst + 3] = 255;
+                } else {
+                    let src = row_in + (px as usize) * 4;
+                    buf[dst..dst + 4].copy_from_slice(&raw[src..src + 4]);
+                }
+            }
+        }
+    }
+
+    tauri::ipc::Response::new(buf)
+}
+
+#[tauri::command]
+fn get_overlay_screen(state: State<AppState>, idx: usize) -> Result<OverlayMonitorInfo, String> {
+    let list = state.capture.captured_monitors.lock();
+    let m = list
+        .get(idx)
+        .ok_or_else(|| "No captured screen available".to_string())?;
+    let windows = state.capture.visible_windows.lock().clone();
+    Ok(OverlayMonitorInfo {
+        session_id: window::current_overlay_session_id(),
+        index: idx,
+        log_x: m.log_x,
+        log_y: m.log_y,
+        log_w: m.log_w,
+        log_h: m.log_h,
+        scale_factor: m.scale_factor,
+        initial_cursor: None,
+        initial_selection: None,
+        windows,
+    })
+}
+
+#[tauri::command]
+fn cancel_overlay(app: AppHandle, state: State<AppState>) {
+    state.overlay_active.store(false, Ordering::SeqCst);
+    state.capture.clear_captured_screens();
+    window::hide_all_overlay_windows(&app);
+}
+
+#[tauri::command]
+async fn complete_region_capture(
+    app: AppHandle,
+    gx: f64,
+    gy: f64,
+    gw: f64,
+    gh: f64,
+    annotated_png_base64: Option<String>,
+    action: String, // "pin_translate" | "pin_only" | "copy_only" | "save_only"
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let pinned = state
+            .capture
+            .crop_global_region(gx, gy, gw, gh, annotated_png_base64.as_deref())?;
+
+        // Hide all overlay windows immediately (keep pre-warmed for next instant capture!)
+        state.overlay_active.store(false, Ordering::SeqCst);
+        state.capture.clear_captured_screens();
+        window::hide_all_overlay_windows(&app);
+
+        let cfg = state.config.lock().clone();
+
+        match action.as_str() {
+            "copy_only" => {
+                clipboard::copy_rgba_image(&pinned.rgba)?;
+                state.capture.remove_pinned(&pinned.id);
+                feedback::notify_clipboard_copied(&app, "截图已复制到剪贴板");
+            }
+            "ocr_copy" => {
+                let ocr_res = ocr::recognize_rgba(&pinned.rgba);
+                state.capture.remove_pinned(&pinned.id);
+                *state.ocr_popup_payload.lock() = Some(OcrPopupPayload {
+                    engine: ocr_res.engine,
+                    text: ocr_res.full_text,
+                });
+                window::open_ocr_result_window(&app)?;
+            }
+            "save_only" => {
+                let png_bytes = encode_fast_png(&pinned.rgba)?;
+                let id = pinned.id.clone();
+                let app_clone = app.clone();
+                app.dialog()
+                    .file()
+                    .set_file_name("TransShotX.png")
+                    .add_filter("PNG Image", &["png"])
+                    .save_file(move |file_path| {
+                        if let Some(path) = file_path {
+                            if let Some(p) = path.as_path() {
+                                let _ = fs::write(p, &png_bytes);
+                            }
+                        }
+                        let st = app_clone.state::<AppState>();
+                        st.capture.remove_pinned(&id);
+                    });
+            }
+            "pin_only" => {
+                window::open_sticky_pin_window(&app, &pinned.id, gx, gy, gw, gh)?;
+            }
+            _ => {
+                // pin_translate
+                if cfg.clipboard_policy == ClipboardPolicy::AutoImage {
+                    if clipboard::copy_rgba_image(&pinned.rgba).is_ok() {
+                        feedback::notify_clipboard_copied(&app, "截图已复制到剪贴板");
+                    }
+                }
+                window::open_pin_window(
+                    &app,
+                    &pinned.id,
+                    pinned.width,
+                    pinned.height,
+                    true,
+                    cfg.game_mode_no_activate,
+                )?;
+            }
+        }
+
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
+async fn get_pinned_image(app: AppHandle, id: String) -> Result<PinnedImagePayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        state.capture.get_pinned_payload(&id)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
+fn set_sticky_window_bounds(
+    app: AppHandle,
+    label: String,
+    x: Option<f64>,
+    y: Option<f64>,
+    w: f64,
+    h: f64,
+) -> Result<(), String> {
+    window::set_sticky_bounds(&app, &label, x, y, w, h)
+}
+
+#[tauri::command]
+fn close_pin_window(app: AppHandle, state: State<AppState>, id: String, label: String) {
+    state.capture.remove_pinned(&id);
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.destroy();
+    }
+}
+
+#[tauri::command]
+async fn extract_pinned_ocr(app: AppHandle, id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let img = state
+            .capture
+            .get_pinned(&id)
+            .ok_or_else(|| "Pinned image not found".to_string())?;
+        let ocr_res = ocr::recognize_rgba(&img.rgba);
+        *state.ocr_popup_payload.lock() = Some(OcrPopupPayload {
+            engine: ocr_res.engine,
+            text: ocr_res.full_text.clone(),
+        });
+        window::open_ocr_result_window(&app)?;
+        Ok(ocr_res.full_text)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
+fn get_ocr_result(state: State<AppState>) -> Option<OcrPopupPayload> {
+    state.ocr_popup_payload.lock().clone()
+}
+
+#[tauri::command]
+async fn copy_pinned_image(app: AppHandle, id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let img = state
+            .capture
+            .get_pinned(&id)
+            .ok_or_else(|| "Pinned image not found".to_string())?;
+        clipboard::copy_rgba_image(&img.rgba)?;
+        feedback::notify_clipboard_copied(&app, "图片已复制到剪贴板");
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
+async fn save_pinned_image(app: AppHandle, id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let img = state
+            .capture
+            .get_pinned(&id)
+            .ok_or_else(|| "Pinned image not found".to_string())?;
+        let png_bytes = encode_fast_png(&img.rgba)?;
+        app.dialog()
+            .file()
+            .set_file_name("TransShotX.png")
+            .add_filter("PNG Image", &["png"])
+            .save_file(move |file_path| {
+                if let Some(path) = file_path {
+                    if let Some(p) = path.as_path() {
+                        let _ = fs::write(p, &png_bytes);
+                    }
+                }
+            });
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
+async fn copy_text_to_clipboard(app: AppHandle, text: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        clipboard::copy_text(&text)?;
+        feedback::notify_clipboard_copied(&app, "已复制到剪贴板");
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
+async fn read_text_from_clipboard() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(clipboard::read_text)
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
+fn set_window_click_through(app: AppHandle, label: String, ignore: bool) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window(&label) {
+        win.set_ignore_cursor_events(ignore)
+            .map_err(|e| format!("Failed to set click-through: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn copy_base64_image(app: AppHandle, data_url: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let raw_b64 = data_url
+            .split_once(',')
+            .map(|(_, b)| b)
+            .unwrap_or(&data_url);
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(raw_b64)
+            .map_err(|e| format!("Invalid base64 image: {e}"))?;
+        let dyn_img = image::load_from_memory(&bytes)
+            .map_err(|e| format!("Failed to decode image: {e}"))?;
+        clipboard::copy_rgba_image(&dyn_img.to_rgba8())?;
+        feedback::notify_clipboard_copied(&app, "图片已复制到剪贴板");
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
+async fn save_base64_image(app: AppHandle, data_url: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let raw_b64 = data_url
+            .split_once(',')
+            .map(|(_, b)| b)
+            .unwrap_or(&data_url);
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(raw_b64)
+            .map_err(|e| format!("Invalid base64 image: {e}"))?;
+        app.dialog()
+            .file()
+            .set_file_name("TransShotX-edited.png")
+            .add_filter("PNG Image", &["png"])
+            .save_file(move |file_path| {
+                if let Some(path) = file_path {
+                    if let Some(p) = path.as_path() {
+                        let _ = fs::write(p, &bytes);
+                    }
+                }
+            });
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct OcrExtractedEvent {
+    request_id: String,
+    engine: String,
+    full_text: String,
+}
+
+#[tauri::command]
+async fn ai_edit_image(
+    state: State<'_, AppState>,
+    request: AiImageEditRequest,
+) -> Result<AiImageEditResult, String> {
+    let cfg = state.config.lock().clone();
+    let image_profiles: Vec<&AiProfile> = cfg
+        .profiles
+        .iter()
+        .filter(|p| p.image_gen_supported)
+        .collect();
+    let profile = request
+        .profile_id
+        .as_deref()
+        .and_then(|id| image_profiles.iter().find(|p| p.id == id).copied())
+        .or_else(|| {
+            image_profiles
+                .iter()
+                .find(|p| p.id == cfg.active_image_profile_id)
+                .copied()
+        })
+        .or_else(|| image_profiles.first().copied())
+        .cloned()
+        .ok_or("尚未配置生图 / 修图模型，请先在「设置 → AI 模型 & Key」中添加生图模型。")?;
+
+    let (png_b64, ocr_text) = if let Some(src_b64) = request.source_image_base64 {
+        tauri::async_runtime::spawn_blocking(move || {
+            let raw = src_b64.split_once(',').map(|(_, b)| b).unwrap_or(&src_b64);
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(raw)
+                .map_err(|e| format!("Invalid source image: {e}"))?;
+            let dyn_img = image::load_from_memory(&bytes)
+                .map_err(|e| format!("Decode source image failed: {e}"))?;
+            let rgba = dyn_img.to_rgba8();
+            let ocr_res = ocr::recognize_rgba(&rgba);
+            let png_bytes = encode_fast_png(&rgba)?;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
+            let txt = if ocr_res.full_text.trim().is_empty() {
+                None
+            } else {
+                Some(ocr_res.full_text)
+            };
+            Ok::<_, String>((b64, txt))
+        })
+        .await
+        .map_err(|e| format!("Task join error: {e}"))??
+    } else {
+        let img = state
+            .capture
+            .get_pinned(&request.image_id)
+            .ok_or("未找到当前截图数据")?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let ocr_res = ocr::recognize_rgba(&img.rgba);
+            let png_bytes = encode_fast_png(&img.rgba)?;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
+            let txt = if ocr_res.full_text.trim().is_empty() {
+                None
+            } else {
+                Some(ocr_res.full_text)
+            };
+            Ok::<_, String>((b64, txt))
+        })
+        .await
+        .map_err(|e| format!("Task join error: {e}"))??
+    };
+
+    run_ai_image_edit(&profile, &png_b64, &request.prompt, ocr_text.as_deref()).await
+}
+
+#[tauri::command]
+fn open_fullscreen_preview(
+    app: AppHandle,
+    state: State<AppState>,
+    caller_label: String,
+    image_data_url: String,
+    original_image_url: Option<String>,
+) -> Result<(), String> {
+    *state.preview_payload.lock() = Some(PreviewPayload {
+        image_data_url,
+        original_image_url,
+    });
+    window::open_fullscreen_preview_window(&app, &caller_label)
+}
+
+#[tauri::command]
+fn get_fullscreen_preview(state: State<AppState>) -> Option<PreviewPayload> {
+    state.preview_payload.lock().clone()
+}
+
+#[tauri::command]
+fn close_fullscreen_preview(app: AppHandle) {
+    window::close_fullscreen_preview_window(&app);
+}
+
+#[tauri::command]
+async fn ai_translate_image_inplace(
+    state: State<'_, AppState>,
+    request: InplaceTranslateRequest,
+) -> Result<InplaceTranslateResult, String> {
+    let cfg = state.config.lock().clone();
+    let chat_profiles: Vec<&AiProfile> = cfg
+        .profiles
+        .iter()
+        .filter(|p| p.chat_supported)
+        .collect();
+    let profile = request
+        .profile_id
+        .as_deref()
+        .and_then(|id| chat_profiles.iter().find(|p| p.id == id).copied())
+        .or_else(|| {
+            chat_profiles
+                .iter()
+                .find(|p| p.id == cfg.active_profile_id)
+                .copied()
+        })
+        .or_else(|| chat_profiles.first().copied())
+        .cloned()
+        .ok_or("原位译图需要对话 / 翻译模型，请先在「设置 → AI 模型 & Key」中添加对话模型。")?;
+
+    let preset_id = request
+        .preset_id
+        .as_deref()
+        .unwrap_or(&cfg.active_preset_id);
+    let preset = cfg.presets.iter().find(|p| p.id == preset_id).cloned();
+
+    let img = state
+        .capture
+        .get_pinned(&request.image_id)
+        .ok_or("未找到当前截图数据")?;
+
+    // Pure-text pipeline: local native OCR only, ZERO image encoding / ZERO image tokens!
+    let ocr_res = tauri::async_runtime::spawn_blocking(move || ocr::recognize_rgba(&img.rgba))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?;
+
+    if ocr_res.blocks.is_empty() {
+        return Err("本地 OCR 未检测到文字，请尝试切换至「AI 修图」高级模式或「文字翻译」。".into());
+    }
+
+    let translated_blocks = translate_ocr_blocks(
+        &profile,
+        preset.as_ref(),
+        &request.target_language,
+        &ocr_res.blocks,
+    )
+    .await?;
+
+    let full_translated_text = translated_blocks
+        .iter()
+        .map(|b| b.translated.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    Ok(InplaceTranslateResult {
+        engine: ocr_res.engine,
+        blocks: translated_blocks,
+        full_ocr_text: ocr_res.full_text,
+        full_translated_text,
+    })
+}
+
+#[tauri::command]
+fn start_ai_stream(
+    app: AppHandle,
+    state: State<AppState>,
+    request: AiStreamRequest,
+) -> Result<(), String> {
+    let cfg = state.config.lock().clone();
+    let chat_profiles: Vec<&AiProfile> = cfg
+        .profiles
+        .iter()
+        .filter(|p| p.chat_supported)
+        .collect();
+    let profile = request
+        .profile_id
+        .as_deref()
+        .and_then(|id| chat_profiles.iter().find(|p| p.id == id).copied())
+        .or_else(|| {
+            chat_profiles
+                .iter()
+                .find(|p| p.id == cfg.active_profile_id)
+                .copied()
+        })
+        .or_else(|| chat_profiles.first().copied())
+        .cloned()
+        .ok_or("尚未配置对话 / 识图模型，请先在「设置 → AI 模型 & Key」中添加对话模型。")?;
+
+    let preset_id = request
+        .preset_id
+        .as_deref()
+        .unwrap_or(&cfg.active_preset_id);
+    let preset = cfg.presets.iter().find(|p| p.id == preset_id).cloned();
+
+    let pinned_rgba = request
+        .image_id
+        .as_deref()
+        .and_then(|id| state.capture.get_pinned(id))
+        .map(|img| img.rgba);
+
+    let need_ocr = request.mode == "ocr_translate";
+    let win_label = request.window_label.clone();
+    let req_id = request.request_id.clone();
+
+    tauri::async_runtime::spawn(async move {
+        let (jpeg_b64, ocr_text) = match pinned_rgba {
+            Some(rgba) => tauri::async_runtime::spawn_blocking(move || {
+                if need_ocr {
+                    let ocr_res = ocr::recognize_rgba(&rgba);
+                    if !ocr_res.full_text.trim().is_empty() {
+                        // Local OCR succeeded -> skip JPEG encoding (0 image tokens!)
+                        (None, Some(ocr_res))
+                    } else {
+                        // Local OCR empty -> fallback to Vision LLM with JPEG
+                        (encode_jpeg_base64(&rgba, 88).ok(), None)
+                    }
+                } else {
+                    (encode_jpeg_base64(&rgba, 88).ok(), None)
+                }
+            })
+            .await
+            .map(|(j, o)| {
+                if let Some(ref res) = o {
+                    if !res.full_text.trim().is_empty() {
+                        let _ = app.emit_to(
+                            &win_label,
+                            "ocr-extracted",
+                            OcrExtractedEvent {
+                                request_id: req_id.clone(),
+                                engine: res.engine.clone(),
+                                full_text: res.full_text.clone(),
+                            },
+                        );
+                    }
+                }
+                let txt = o.and_then(|res| {
+                    if res.full_text.trim().is_empty() {
+                        None
+                    } else {
+                        Some(res.full_text)
+                    }
+                });
+                (j, txt)
+            })
+            .unwrap_or((None, None)),
+            None => (None, None),
+        };
+        run_ai_stream(app, profile, preset, jpeg_b64, ocr_text, request).await;
+    });
+
+    Ok(())
+}
+
+fn setup_tray(app: &tauri::App, ai_enabled: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let menu = build_tray_menu(app.handle(), ai_enabled)?;
+    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
+
+    let mut tray_builder = TrayIconBuilder::with_id("main-tray")
+        .tooltip("TransShotX")
+        .menu(&menu)
+        .show_menu_on_left_click(false);
+
+    #[cfg(target_os = "macos")]
+    {
+        tray_builder = tray_builder.icon_templated(icon);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tray_builder = tray_builder.icon(icon);
+    }
+
+    tray_builder
+        .on_menu_event(|app, event| {
+            let h = app.clone();
+            match event.id.as_ref() {
+                "region" => {
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let _ = trigger_region_capture(&h);
+                    });
+                }
+                "fullscreen" => {
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let _ = trigger_fullscreen_capture(&h);
+                    });
+                }
+                "quick_chat" => {
+                    let _ = window::toggle_quick_chat_window(app);
+                }
+                "quick" => {
+                    let _ = window::toggle_quick_translate_window(app);
+                }
+                "settings" => {
+                    let _ = window::open_settings_window(app);
+                }
+                "quit" => {
+                    app.exit(0);
+                }
+                _ => {}
+            }
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let _ = window::open_settings_window(tray.app_handle());
+            }
+        })
+        .build(app)?;
+
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let initial_config = load_config();
+    let app_state = AppState {
+        config: Mutex::new(initial_config.clone()),
+        capture: CaptureStore::default(),
+        overlay_active: Arc::new(AtomicBool::new(false)),
+        preview_payload: Mutex::new(None),
+        ocr_popup_payload: Mutex::new(None),
+    };
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .manage(app_state)
+        .setup(move |app| {
+            setup_tray(app, initial_config.ai_enabled)?;
+            register_shortcuts(app.handle(), &initial_config);
+            apply_theme_to_windows(app.handle(), &initial_config.theme);
+            window::prewarm_overlay_windows(app.handle());
+            feedback::prewarm_toast_window(app.handle());
+            Ok(())
+        })
+        .on_window_event(|win, event| {
+            // Keep app alive in system tray when user closes Settings / Quick windows
+            let label = win.label();
+            if label == "settings"
+                || label == "quick-translate"
+                || label == "quick-chat"
+                || label == "ocr-result"
+            {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = win.hide();
+                }
+            } else if label.starts_with("pin-") || label.starts_with("sticky-") {
+                if let WindowEvent::Destroyed = event {
+                    let prefix = label
+                        .trim_start_matches("pin-")
+                        .trim_start_matches("sticky-");
+                    let state = win.state::<AppState>();
+                    let mut map = state.capture.pinned_images.lock();
+                    map.retain(|k, _| !k.starts_with(prefix));
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            preview_clipboard_sound,
+            get_app_version,
+            get_autostart_enabled,
+            set_autostart_enabled,
+            open_config_dir,
+            check_for_updates,
+            check_system_permissions,
+            request_system_permission,
+            get_default_shortcuts,
+            get_config,
+            update_config,
+            fetch_ai_models,
+            test_ai_profile,
+            start_region_capture,
+            start_fullscreen_capture,
+            open_quick_chat,
+            open_quick_translate,
+            open_settings,
+            render_blur_patch,
+            sample_magnifier,
+            get_overlay_screen,
+            cancel_overlay,
+            complete_region_capture,
+            get_pinned_image,
+            set_sticky_window_bounds,
+            close_pin_window,
+            extract_pinned_ocr,
+            get_ocr_result,
+            copy_pinned_image,
+            save_pinned_image,
+            copy_base64_image,
+            save_base64_image,
+            copy_text_to_clipboard,
+            read_text_from_clipboard,
+            set_window_click_through,
+            start_ai_stream,
+            ai_edit_image,
+            ai_translate_image_inplace,
+            open_fullscreen_preview,
+            get_fullscreen_preview,
+            close_fullscreen_preview,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running TransShotX");
+}

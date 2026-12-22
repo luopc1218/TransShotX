@@ -1,0 +1,281 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderType {
+    OpenaiCompatible,
+    Gemini,
+    Anthropic,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelCapability {
+    #[default]
+    Chat,
+    Image,
+}
+
+pub fn is_image_model_name(model: &str) -> bool {
+    let m = model.to_ascii_lowercase();
+    [
+        "image",
+        "imagen",
+        "dall-e",
+        "dalle",
+        "flux",
+        "kontext",
+        "seedream",
+        "seededit",
+        "ideogram",
+        "midjourney",
+        "recraft",
+        "kolors",
+        "wanx",
+        "cogview",
+        "stable-diffusion",
+        "sdxl",
+        "sd3",
+        "nano-banana",
+    ]
+    .iter()
+    .any(|kw| m.contains(kw))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiProfile {
+    pub id: String,
+    pub name: String,
+    pub provider: ProviderType,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub vision_supported: bool,
+    #[serde(default)]
+    pub capability: ModelCapability,
+    #[serde(default = "default_true")]
+    pub chat_supported: bool,
+    #[serde(default)]
+    pub image_gen_supported: bool,
+    #[serde(default)]
+    pub temperature: Option<f32>,
+    #[serde(default)]
+    pub top_p: Option<f32>,
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlossaryPreset {
+    pub id: String,
+    pub name: String,
+    pub system_prompt: String,
+    pub glossary_terms: String,
+}
+
+fn default_quick_chat_shortcut() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        "Cmd+Option+C".into()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "Alt+Shift+C".into()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShortcutsConfig {
+    pub region_capture: String,
+    pub fullscreen_capture: String,
+    #[serde(default = "default_quick_chat_shortcut", alias = "repeat_region")]
+    pub quick_chat: String,
+    pub quick_translate: String,
+}
+
+impl Default for ShortcutsConfig {
+    fn default() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            Self {
+                region_capture: "Cmd+Option+A".into(),
+                fullscreen_capture: "Cmd+Option+F".into(),
+                quick_chat: "Cmd+Option+C".into(),
+                quick_translate: "Cmd+Option+T".into(),
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Self {
+                region_capture: "Alt+Shift+A".into(),
+                fullscreen_capture: "Alt+Shift+F".into(),
+                quick_chat: "Alt+Shift+C".into(),
+                quick_translate: "Alt+Shift+T".into(),
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipboardPolicy {
+    Manual,
+    AutoImage,
+    AutoTranslation,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CaptureRegion {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub display_x: i32,
+    pub display_y: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_sound_name() -> String {
+    "Pop".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(default = "default_true")]
+    pub ai_enabled: bool,
+    #[serde(default = "default_true")]
+    pub clipboard_notify: bool,
+    #[serde(default = "default_true")]
+    pub clipboard_sound_enabled: bool,
+    #[serde(default = "default_sound_name")]
+    pub clipboard_sound_name: String,
+    pub active_profile_id: String,
+    #[serde(default)]
+    pub active_image_profile_id: String,
+    pub profiles: Vec<AiProfile>,
+    pub active_preset_id: String,
+    pub presets: Vec<GlossaryPreset>,
+    pub target_language: String,
+    #[serde(default)]
+    pub theme: ThemeMode,
+    pub shortcuts: ShortcutsConfig,
+    pub clipboard_policy: ClipboardPolicy,
+    pub auto_translate_on_pin: bool,
+    pub game_mode_no_activate: bool,
+    pub auto_read_clipboard_in_quick_translate: bool,
+    pub last_region: Option<CaptureRegion>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            ai_enabled: true,
+            clipboard_notify: true,
+            clipboard_sound_enabled: true,
+            clipboard_sound_name: default_sound_name(),
+            active_profile_id: String::new(),
+            active_image_profile_id: String::new(),
+            profiles: Vec::new(),
+            active_preset_id: String::new(),
+            presets: Vec::new(),
+            target_language: "简体中文".into(),
+            theme: ThemeMode::System,
+            shortcuts: ShortcutsConfig::default(),
+            clipboard_policy: ClipboardPolicy::Manual,
+            auto_translate_on_pin: true,
+            game_mode_no_activate: true,
+            auto_read_clipboard_in_quick_translate: false,
+            last_region: None,
+        }
+    }
+}
+
+pub fn config_path() -> PathBuf {
+    let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+    base.join("TransShotX").join("config.json")
+}
+
+pub fn load_config() -> AppConfig {
+    let path = config_path();
+    if let Ok(content) = fs::read_to_string(&path) {
+        if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&content) {
+            let mut changed = false;
+            if !content.contains("\"image_gen_supported\"") {
+                for p in &mut cfg.profiles {
+                    if p.capability == ModelCapability::Image
+                        || p.id == cfg.active_image_profile_id
+                        || is_image_model_name(&p.model)
+                    {
+                        p.image_gen_supported = true;
+                        if p.capability == ModelCapability::Image || is_image_model_name(&p.model) {
+                            p.chat_supported = false;
+                        }
+                        changed = true;
+                    }
+                }
+            }
+            if !cfg.active_profile_id.is_empty()
+                && !cfg
+                    .profiles
+                    .iter()
+                    .any(|p| p.id == cfg.active_profile_id && p.chat_supported)
+            {
+                cfg.active_profile_id = cfg
+                    .profiles
+                    .iter()
+                    .find(|p| p.chat_supported)
+                    .map(|p| p.id.clone())
+                    .unwrap_or_default();
+                changed = true;
+            }
+            if !cfg.active_image_profile_id.is_empty()
+                && !cfg
+                    .profiles
+                    .iter()
+                    .any(|p| p.id == cfg.active_image_profile_id && p.image_gen_supported)
+            {
+                cfg.active_image_profile_id = cfg
+                    .profiles
+                    .iter()
+                    .find(|p| p.image_gen_supported)
+                    .map(|p| p.id.clone())
+                    .unwrap_or_default();
+                changed = true;
+            }
+            if changed {
+                let _ = save_config(&cfg);
+            }
+            return cfg;
+        }
+    }
+    let default_cfg = AppConfig::default();
+    let _ = save_config(&default_cfg);
+    default_cfg
+}
+
+pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
+    let path = config_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {e}"))?;
+    }
+    let json = serde_json::to_string_pretty(cfg)
+        .map_err(|e| format!("Failed to serialize config: {e}"))?;
+    fs::write(&path, json).map_err(|e| format!("Failed to write config: {e}"))?;
+    Ok(())
+}

@@ -1,0 +1,142 @@
+#import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
+#import <WebKit/WebKit.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <Vision/Vision.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+// Industry-standard macOS Cocoa fix for Tauri/Electron overlay windows:
+// WKWebView returns NO from acceptsFirstMouse: by default, causing macOS AppKit to swallow
+// the very first click+drag after a global hotkey or cross-monitor switch.
+@implementation WKWebView (TransShotXFirstMouse)
+- (BOOL)acceptsFirstMouse:(NSEvent *)event {
+    (void)event;
+    return YES;
+}
+@end
+
+static WKWebView* find_wkwebview(NSView* view) {
+    if (!view) return nil;
+    if ([view isKindOfClass:[WKWebView class]]) {
+        return (WKWebView*)view;
+    }
+    for (NSView* sub in view.subviews) {
+        WKWebView* found = find_wkwebview(sub);
+        if (found) return found;
+    }
+    return nil;
+}
+
+void transshotx_macos_focus_overlay_webview(void* ns_window_ptr) {
+    if (!ns_window_ptr) return;
+    @autoreleasepool {
+        NSWindow* win = (__bridge NSWindow*)ns_window_ptr;
+        [NSApp activateIgnoringOtherApps:YES];
+        [win makeKeyAndOrderFront:nil];
+        WKWebView* webview = find_wkwebview(win.contentView);
+        if (webview) {
+            [win makeFirstResponder:webview];
+        } else if (win.contentView) {
+            [win makeFirstResponder:win.contentView];
+        }
+    }
+}
+
+char* transshotx_macos_vision_ocr(const uint8_t* rgba, uint32_t width, uint32_t height) {
+    if (!rgba || width == 0 || height == 0) {
+        return strdup("[]");
+    }
+
+    @autoreleasepool {
+        size_t bytesPerRow = (size_t)width * 4;
+        size_t totalBytes = bytesPerRow * (size_t)height;
+
+        CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+        CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, rgba, totalBytes, NULL);
+        CGImageRef cgImage = CGImageCreate(
+            width,
+            height,
+            8,
+            32,
+            bytesPerRow,
+            colorSpace,
+            kCGBitmapByteOrder32Big | kCGImageAlphaPremultipliedLast,
+            provider,
+            NULL,
+            false,
+            kCGRenderingIntentDefault
+        );
+
+        CGDataProviderRelease(provider);
+        CGColorSpaceRelease(colorSpace);
+
+        if (!cgImage) {
+            return strdup("[]");
+        }
+
+        NSMutableArray* results = [NSMutableArray array];
+
+        VNRecognizeTextRequest* request = [[VNRecognizeTextRequest alloc] initWithCompletionHandler:^(VNRequest* req, NSError* error) {
+            if (error || !req.results) return;
+            for (VNRecognizedTextObservation* obs in req.results) {
+                VNRecognizedText* candidate = [[obs topCandidates:1] firstObject];
+                if (!candidate || candidate.string.length == 0) continue;
+
+                CGRect box = obs.boundingBox;
+                // Convert Vision bottom-left normalized coords to top-left normalized coords
+                double x = box.origin.x;
+                double y = 1.0 - box.origin.y - box.size.height;
+                double w = box.size.width;
+                double h = box.size.height;
+
+                [results addObject:@{
+                    @"text": candidate.string,
+                    @"x": @(x),
+                    @"y": @(y),
+                    @"w": @(w),
+                    @"h": @(h),
+                    @"confidence": @(candidate.confidence)
+                }];
+            }
+        }];
+
+        request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
+        request.usesLanguageCorrection = YES;
+
+        if (@available(macOS 13.0, *)) {
+            request.automaticallyDetectsLanguage = YES;
+        } else {
+            request.recognitionLanguages = @[
+                @"zh-Hans", @"zh-Hant", @"en-US", @"ja-JP", @"ko-KR",
+                @"fr-FR", @"de-DE", @"es-ES", @"ru-RU"
+            ];
+        }
+
+        VNImageRequestHandler* handler = [[VNImageRequestHandler alloc] initWithCGImage:cgImage options:@{}];
+        NSError* performError = nil;
+        [handler performRequests:@[request] error:&performError];
+        CGImageRelease(cgImage);
+
+        if (performError || results.count == 0) {
+            return strdup("[]");
+        }
+
+        NSError* jsonError = nil;
+        NSData* jsonData = [NSJSONSerialization dataWithJSONObject:results options:0 error:&jsonError];
+        if (jsonError || !jsonData) {
+            return strdup("[]");
+        }
+
+        NSString* jsonStr = [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding];
+        const char* utf8 = [jsonStr UTF8String];
+        return utf8 ? strdup(utf8) : strdup("[]");
+    }
+}
+
+void transshotx_free_cstring(char* ptr) {
+    if (ptr) {
+        free(ptr);
+    }
+}
