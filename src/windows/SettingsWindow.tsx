@@ -78,6 +78,7 @@ export const SettingsWindow: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [saveToast, setSaveToast] = useState("");
   const [showKeyIds, setShowKeyIds] = useState<Record<string, boolean>>({});
+  const [expandedProfileId, setExpandedProfileId] = useState<string | null>(null);
   const [expandedAdvIds, setExpandedAdvIds] = useState<Record<string, boolean>>({});
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<Record<string, { ok: boolean; msg: string }>>({});
@@ -299,10 +300,11 @@ export const SettingsWindow: React.FC = () => {
       timeout_secs: null,
     };
     const active_profile_id = config.active_profile_id || id;
+    setExpandedProfileId(id);
     persistConfig({
       ...config,
       active_profile_id,
-      profiles: [...config.profiles, newProfile],
+      profiles: [newProfile, ...config.profiles],
     });
   };
 
@@ -1066,7 +1068,15 @@ export const SettingsWindow: React.FC = () => {
                   const canImage = hasImageCapability(p);
                   const isDefaultChat = activeProfile?.id === p.id;
                   const isDefaultImage = activeImageProfile?.id === p.id;
+                  const isExpanded = expandedProfileId === p.id;
                   const advOpen = !!expandedAdvIds[p.id];
+                  const providerShort =
+                    p.provider === "gemini"
+                      ? "Gemini"
+                      : p.provider === "anthropic"
+                        ? "Claude"
+                        : "OpenAI";
+                  const displayTitle = p.name.trim() || p.model.trim() || t("unnamedModel");
                   const res = testResult[p.id];
                   const modelsList = fetchedModels[p.id] || [];
                   const filteredModels = modelsList.filter((m) =>
@@ -1093,27 +1103,85 @@ export const SettingsWindow: React.FC = () => {
                   return (
                     <div
                       key={p.id}
-                      className={`rounded-2xl p-4 border transition space-y-3.5 ${
-                        isDefaultChat || isDefaultImage
-                          ? "bg-white dark:bg-slate-900/90 border-blue-300/90 dark:border-cyan-500/40 shadow-sm"
-                          : "bg-white/75 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800"
+                      className={`rounded-2xl border transition overflow-hidden ${
+                        isExpanded
+                          ? "bg-white dark:bg-slate-900/95 border-blue-400/90 dark:border-cyan-500/50 shadow-sm"
+                          : isDefaultChat || isDefaultImage
+                            ? "bg-white dark:bg-slate-900/80 border-blue-200/90 dark:border-cyan-500/30 hover:border-blue-300 dark:hover:border-cyan-500/50"
+                            : "bg-white/80 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700"
                       }`}
                     >
-                      {/* Row 1: Name + Inline Test Result + Test + Delete */}
-                      <div className="flex items-center justify-between gap-2">
-                        <input
-                          type="text"
-                          value={p.name}
-                          onChange={(e) => updateProfile(p.id, { name: e.target.value })}
-                          onBlur={() => persistConfig(config)}
-                          placeholder="配置名称（如：Gemini / DeepSeek / OpenAI）"
-                          className="flex-1 min-w-0 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus:border-blue-500 dark:focus:border-cyan-500 rounded-xl px-3 py-1.5 font-medium text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 outline-none"
-                        />
-                        <div className="flex items-center gap-1.5 shrink-0">
+                      {/* Compact Summary Row (click anywhere to expand/collapse details) */}
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setExpandedProfileId(isExpanded ? null : p.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setExpandedProfileId(isExpanded ? null : p.id);
+                          }
+                        }}
+                        className="px-4 py-3 flex items-center justify-between gap-3 cursor-pointer select-none"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <span className="text-slate-400 dark:text-slate-500 shrink-0">
+                            {isExpanded ? (
+                              <ChevronDown className="w-4 h-4" />
+                            ) : (
+                              <ChevronRight className="w-4 h-4" />
+                            )}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-sm font-semibold text-slate-900 dark:text-white truncate max-w-[200px]">
+                                {displayTitle}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[10px] font-medium text-slate-500 dark:text-slate-400 shrink-0">
+                                {providerShort}
+                              </span>
+                              {canChat && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-blue-50 dark:bg-cyan-500/15 text-[10px] font-medium text-blue-600 dark:text-cyan-300 shrink-0">
+                                  {t("capChat")}
+                                </span>
+                              )}
+                              {p.vision_supported && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/15 text-[10px] font-medium text-emerald-600 dark:text-emerald-300 shrink-0">
+                                  {t("capVision")}
+                                </span>
+                              )}
+                              {canImage && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-violet-50 dark:bg-violet-500/15 text-[10px] font-medium text-violet-600 dark:text-violet-300 shrink-0">
+                                  {t("capImage")}
+                                </span>
+                              )}
+                              {isDefaultChat && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-blue-600/10 dark:bg-cyan-500/20 border border-blue-500/20 text-[10px] font-medium text-blue-700 dark:text-cyan-200 shrink-0">
+                                  {t("chatModelLabel")}
+                                </span>
+                              )}
+                              {isDefaultImage && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-violet-600/10 dark:bg-violet-500/20 border border-violet-500/20 text-[10px] font-medium text-violet-700 dark:text-violet-200 shrink-0">
+                                  {t("imageModelLabel")}
+                                </span>
+                              )}
+                            </div>
+                            {p.name.trim() && p.model.trim() && (
+                              <div className="text-[11px] font-mono text-slate-400 dark:text-slate-500 truncate mt-0.5">
+                                {p.model}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div
+                          className="flex items-center gap-1.5 shrink-0"
+                          onClick={(e) => e.stopPropagation()}
+                        >
                           {res && (
                             <span
                               title={res.msg}
-                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium max-w-[160px] truncate ${
+                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium max-w-[140px] truncate ${
                                 res.ok
                                   ? "bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                                   : "bg-red-50 dark:bg-red-500/15 text-red-600 dark:text-red-300"
@@ -1124,26 +1192,46 @@ export const SettingsWindow: React.FC = () => {
                               ) : (
                                 <AlertCircle className="w-3 h-3 shrink-0" />
                               )}
-                              <span className="truncate">{res.ok ? "连接成功" : res.msg}</span>
+                              <span className="truncate">{res.ok ? t("testSuccess") : res.msg}</span>
                             </span>
                           )}
                           <button
+                            type="button"
                             onClick={() => testProfile(p)}
                             disabled={testingId === p.id}
                             className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-[11px] font-medium text-blue-600 dark:text-cyan-300 flex items-center gap-1 cursor-pointer"
                           >
                             {testingId === p.id && <Loader2 className="w-3 h-3 animate-spin" />}
-                            测试
+                            {t("testBtn")}
                           </button>
                           <button
-                            title="删除配置"
-                            onClick={() => deleteProfile(p.id)}
+                            type="button"
+                            title={t("deleteProfile")}
+                            onClick={() => {
+                              if (expandedProfileId === p.id) setExpandedProfileId(null);
+                              deleteProfile(p.id);
+                            }}
                             className="p-1.5 rounded-lg hover:bg-red-500/15 text-slate-400 hover:text-red-500 dark:hover:text-red-400 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
                       </div>
+
+                      {/* Expanded Configuration Form */}
+                      {isExpanded && (
+                        <div className="px-4 pb-4 pt-3.5 border-t border-slate-200/80 dark:border-slate-800/80 space-y-3.5">
+                          {/* Row 1: Display Name */}
+                          <div className="space-y-1.5 text-xs">
+                            <input
+                              type="text"
+                              value={p.name}
+                              onChange={(e) => updateProfile(p.id, { name: e.target.value })}
+                              onBlur={() => persistConfig(config)}
+                              placeholder={t("profileNamePlaceholder")}
+                              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus:border-blue-500 dark:focus:border-cyan-500 rounded-xl px-3 py-1.5 font-medium text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 outline-none"
+                            />
+                          </div>
 
                       {/* Row 2: Provider + Multi-Select Capability Tags */}
                       <div className="grid grid-cols-5 gap-3 text-xs">
@@ -1488,6 +1576,8 @@ export const SettingsWindow: React.FC = () => {
                           </div>
                         )}
                       </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
