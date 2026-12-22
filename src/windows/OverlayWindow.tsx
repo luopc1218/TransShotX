@@ -15,11 +15,12 @@ import {
   MousePointer2,
   ScanText,
   ScrollText,
+  Type,
 } from "lucide-react";
 import type { AppConfig, GlobalRect, OverlayMonitorInfo, WindowRectInfo } from "../types";
 import { useI18n } from "../i18n";
 
-type ToolType = "select" | "rect" | "arrow" | "brush" | "mosaic";
+type ToolType = "select" | "rect" | "arrow" | "brush" | "text" | "mosaic";
 type ResizeHandle = "nw" | "ne" | "sw" | "se" | "n" | "s" | "w" | "e";
 type BlurStyle = "gaussian" | "pixelate";
 
@@ -27,12 +28,16 @@ interface Annotation {
   tool: Exclude<ToolType, "select">;
   color: string;
   size: number;
+  text?: string;
+  fontSize?: number;
   blurStyle?: BlurStyle;
   blurPad?: number;
   blurDataUrl?: string;
   /** Stored in global logical desktop coordinates */
   points: { x: number; y: number }[];
 }
+
+const strokeSizeToFontSize = (size: number) => (size <= 2 ? 16 : size <= 4 ? 22 : 30);
 
 const BLUR_OUTWARD_PAD = 0;
 
@@ -148,6 +153,9 @@ export const OverlayWindow: React.FC = () => {
 
   // Low-frequency React state ONLY for toolbar visibility and tool buttons
   const [toolbarSelection, setToolbarSelection] = useState<GlobalRect | null>(null);
+  const [textDraft, setTextDraft] = useState<{ gx: number; gy: number; lx: number; ly: number; value: string } | null>(null);
+  const textDraftRef = useRef<{ gx: number; gy: number; lx: number; ly: number; value: string } | null>(null);
+  const textInputRef = useRef<HTMLTextAreaElement | null>(null);
   const [scrollMaskMode, setScrollMaskMode] = useState(false);
   const scrollMaskModeRef = useRef(false);
   const lastWheelPulseRef = useRef(0);
@@ -165,6 +173,26 @@ export const OverlayWindow: React.FC = () => {
     offsetX: number,
     offsetY: number
   ) => {
+    if (anno.tool === "text") {
+      if (!anno.text?.trim() || anno.points.length === 0) return;
+      const p0 = { x: anno.points[0].x - offsetX, y: anno.points[0].y - offsetY };
+      const fs = anno.fontSize || strokeSizeToFontSize(anno.size);
+      ctx.save();
+      ctx.font = `600 ${fs}px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`;
+      ctx.textBaseline = "top";
+      ctx.fillStyle = anno.color;
+      ctx.shadowColor = anno.color === "#0f172a" ? "rgba(255,255,255,0.65)" : "rgba(0,0,0,0.45)";
+      ctx.shadowBlur = 4;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 1;
+      const lines = anno.text.split("\n");
+      const lineH = fs * 1.32;
+      lines.forEach((line, i) => {
+        ctx.fillText(line, p0.x, p0.y + i * lineH);
+      });
+      ctx.restore();
+      return;
+    }
     if (anno.points.length < 2) return;
     ctx.save();
     ctx.strokeStyle = anno.color;
@@ -510,6 +538,8 @@ export const OverlayWindow: React.FC = () => {
     setAnnoCount(0);
     setSubmitting(false);
     setToolbarSelection(null);
+    textDraftRef.current = null;
+    setTextDraft(null);
     scrollMaskModeRef.current = false;
     setScrollMaskMode(false);
   }, [applySelectionToDom, renderAnnotationsCanvas]);
@@ -549,6 +579,8 @@ export const OverlayWindow: React.FC = () => {
       setActiveTool("select");
       setAnnoCount(0);
       setSubmitting(false);
+      textDraftRef.current = null;
+      setTextDraft(null);
       scrollMaskModeRef.current = false;
       setScrollMaskMode(false);
       setToolbarSelection(info.initial_selection ?? null);
@@ -881,8 +913,31 @@ export const OverlayWindow: React.FC = () => {
     }
   }, [submitting, clearBeforeHide]);
 
+  const commitTextDraft = useCallback(() => {
+    const draft = textDraftRef.current;
+    if (!draft) return;
+    textDraftRef.current = null;
+    setTextDraft(null);
+    const trimmed = draft.value.replace(/\s+$/, "");
+    if (!trimmed) return;
+    const anno: Annotation = {
+      tool: "text",
+      color: strokeColorRef.current,
+      size: strokeSizeRef.current,
+      fontSize: strokeSizeToFontSize(strokeSizeRef.current),
+      text: trimmed,
+      points: [{ x: draft.gx, y: draft.gy }],
+    };
+    annotationsRef.current = [...annotationsRef.current, anno];
+    redoStackRef.current = [];
+    setAnnoCount(annotationsRef.current.length);
+    renderAnnotationsCanvas();
+    scheduleSyncBroadcast(false, true);
+  }, [renderAnnotationsCanvas, scheduleSyncBroadcast]);
+
   const handleAction = useCallback(
     async (action: "pin_translate" | "pin_only" | "copy_only" | "save_only" | "ocr_copy") => {
+      commitTextDraft();
       const sel = selRef.current;
       if (!sel || submitting) return;
       setSubmitting(true);
@@ -954,6 +1009,18 @@ export const OverlayWindow: React.FC = () => {
   // Keyboard shortcuts (Esc, Space window-pick mode, Enter, Cmd/Ctrl+Z undo, Cmd/Ctrl+Shift+Z / Ctrl+Y redo, Arrow nudge)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // While typing inline text annotation, let the textarea handle normal keys
+      if (textDraftRef.current) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          textDraftRef.current = null;
+          setTextDraft(null);
+        } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+          e.preventDefault();
+          commitTextDraft();
+        }
+        return;
+      }
       if (e.key === "Escape") {
         if (scrollMaskModeRef.current) {
           invoke("cancel_scroll_capture");
@@ -1397,7 +1464,20 @@ export const OverlayWindow: React.FC = () => {
       return;
     }
 
+    // Commit any active inline text draft before starting another click/tool action
+    if (textDraftRef.current) {
+      commitTextDraft();
+    }
+
     // 2. Annotation drawing inside selection
+    if (activeToolRef.current === "text" && curSel && insideSelection(gx, gy, curSel)) {
+      const draft = { gx, gy, lx: e.clientX, ly: e.clientY, value: "" };
+      textDraftRef.current = draft;
+      setTextDraft(draft);
+      setTimeout(() => textInputRef.current?.focus(), 0);
+      return;
+    }
+
     if (activeToolRef.current !== "select" && curSel && insideSelection(gx, gy, curSel)) {
       currentAnnoRef.current = {
         tool: activeToolRef.current,
@@ -1582,6 +1662,40 @@ export const OverlayWindow: React.FC = () => {
         className="pointer-events-none fixed inset-0 w-full h-full block"
       />
 
+      {/* Inline Live Text Annotation Input */}
+      {textDraft && (
+        <textarea
+          ref={textInputRef}
+          value={textDraft.value}
+          rows={1}
+          placeholder="输入文字..."
+          onMouseDown={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onChange={(e) => {
+            const next = { ...textDraft, value: e.target.value };
+            textDraftRef.current = next;
+            setTextDraft(next);
+            const el = e.currentTarget;
+            el.style.height = "auto";
+            el.style.height = `${el.scrollHeight}px`;
+            el.style.width = "auto";
+            el.style.width = `${Math.max(120, el.scrollWidth + 12)}px`;
+          }}
+          style={{
+            left: textDraft.lx,
+            top: textDraft.ly,
+            color: strokeColor,
+            fontSize: `${strokeSizeToFontSize(strokeSize)}px`,
+            lineHeight: 1.32,
+            textShadow:
+              strokeColor === "#0f172a"
+                ? "0 1px 4px rgba(255,255,255,0.65)"
+                : "0 1px 4px rgba(0,0,0,0.45)",
+          }}
+          className="fixed z-50 min-w-[120px] max-w-[480px] px-1.5 py-0.5 rounded-md bg-transparent border border-dashed border-sky-400/90 font-semibold outline-none resize-none overflow-hidden placeholder-sky-300/70 select-text"
+        />
+      )}
+
       {/* Live Selection Dimensions Badge (direct DOM updated) */}
       <div
         ref={badgeRef}
@@ -1677,6 +1791,17 @@ export const OverlayWindow: React.FC = () => {
             }`}
           >
             <Pencil className="w-4 h-4" />
+          </button>
+          <button
+            title="文字标注"
+            onClick={() => setToolAndSync("text")}
+            className={`p-1.5 rounded-lg transition ${
+              activeTool === "text"
+                ? "bg-blue-500/15 dark:bg-cyan-500/25 text-blue-600 dark:text-cyan-300"
+                : "hover:bg-slate-200/80 dark:hover:bg-slate-800"
+            }`}
+          >
+            <Type className="w-4 h-4" />
           </button>
           <button
             title="模糊 / 马赛克"
