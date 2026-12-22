@@ -732,8 +732,8 @@ pub fn open_ocr_result_window(app: &AppHandle) -> Result<(), String> {
     .always_on_top(false)
     .skip_taskbar(false)
     .resizable(true)
-    .inner_size(560.0, 420.0)
-    .min_inner_size(400.0, 260.0)
+    .inner_size(1080.0, 680.0)
+    .min_inner_size(760.0, 480.0)
     .center()
     .focused(true);
 

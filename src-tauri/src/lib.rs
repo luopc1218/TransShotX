@@ -47,6 +47,9 @@ pub struct OcrPopupPayload {
     pub engine: String,
     pub text: String,
     pub loading: bool,
+    pub image_data_url: String,
+    pub img_width: u32,
+    pub img_height: u32,
 }
 
 pub struct AppState {
@@ -974,7 +977,12 @@ async fn complete_region_capture(
             }
             "ocr_copy" => {
                 let rgba = pinned.rgba.clone();
+                let img_w = pinned.width;
+                let img_h = pinned.height;
                 state.capture.remove_pinned(&pinned.id);
+                let img_data_url = encode_fast_png(&rgba)
+                    .map(|b| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(b)))
+                    .unwrap_or_default();
                 let engine_pref = cfg.ocr_engine.clone();
                 let init_label = match engine_pref.as_str() {
                     "rapidocr" => "RapidOCR",
@@ -987,6 +995,9 @@ async fn complete_region_capture(
                     engine: init_label.into(),
                     text: String::new(),
                     loading: true,
+                    image_data_url: img_data_url.clone(),
+                    img_width: img_w,
+                    img_height: img_h,
                 });
                 window::open_ocr_result_window(&app)?;
 
@@ -998,6 +1009,9 @@ async fn complete_region_capture(
                         engine: ocr_res.engine,
                         text: ocr_res.full_text,
                         loading: false,
+                        image_data_url: img_data_url,
+                        img_width: img_w,
+                        img_height: img_h,
                     });
                     let _ = app_ocr.emit_to("ocr-result", "ocr-result-refresh", ());
                 });
@@ -1072,6 +1086,9 @@ async fn extract_pinned_ocr(app: AppHandle, id: String) -> Result<String, String
             .capture
             .get_pinned(&id)
             .ok_or_else(|| "Pinned image not found".to_string())?;
+        let img_data_url = encode_fast_png(&img.rgba)
+            .map(|b| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(b)))
+            .unwrap_or_default();
         let ocr_engine = state.config.lock().ocr_engine.clone();
         let init_label = match ocr_engine.as_str() {
             "rapidocr" => "RapidOCR",
@@ -1084,6 +1101,9 @@ async fn extract_pinned_ocr(app: AppHandle, id: String) -> Result<String, String
             engine: init_label.into(),
             text: String::new(),
             loading: true,
+            image_data_url: img_data_url.clone(),
+            img_width: img.width,
+            img_height: img.height,
         });
         window::open_ocr_result_window(&app)?;
 
@@ -1092,6 +1112,9 @@ async fn extract_pinned_ocr(app: AppHandle, id: String) -> Result<String, String
             engine: ocr_res.engine,
             text: ocr_res.full_text.clone(),
             loading: false,
+            image_data_url: img_data_url,
+            img_width: img.width,
+            img_height: img.height,
         });
         let _ = app.emit_to("ocr-result", "ocr-result-refresh", ());
         Ok(ocr_res.full_text)
