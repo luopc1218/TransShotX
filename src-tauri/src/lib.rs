@@ -680,6 +680,11 @@ fn get_default_shortcuts() -> ShortcutsConfig {
 }
 
 #[tauri::command]
+fn get_available_ocr_engines() -> Vec<ocr::OcrEngineOption> {
+    ocr::list_available_engines()
+}
+
+#[tauri::command]
 fn get_config(state: State<AppState>) -> AppConfig {
     state.config.lock().clone()
 }
@@ -951,7 +956,7 @@ async fn complete_region_capture(
                 feedback::notify_clipboard_copied(&app, "截图已复制到剪贴板");
             }
             "ocr_copy" => {
-                let ocr_res = ocr::recognize_rgba(&pinned.rgba);
+                let ocr_res = ocr::recognize_rgba_with_engine(&pinned.rgba, &cfg.ocr_engine);
                 state.capture.remove_pinned(&pinned.id);
                 *state.ocr_popup_payload.lock() = Some(OcrPopupPayload {
                     engine: ocr_res.engine,
@@ -1029,7 +1034,8 @@ async fn extract_pinned_ocr(app: AppHandle, id: String) -> Result<String, String
             .capture
             .get_pinned(&id)
             .ok_or_else(|| "Pinned image not found".to_string())?;
-        let ocr_res = ocr::recognize_rgba(&img.rgba);
+        let ocr_engine = state.config.lock().ocr_engine.clone();
+        let ocr_res = ocr::recognize_rgba_with_engine(&img.rgba, &ocr_engine);
         *state.ocr_popup_payload.lock() = Some(OcrPopupPayload {
             engine: ocr_res.engine,
             text: ocr_res.full_text.clone(),
@@ -1172,6 +1178,8 @@ async fn ai_edit_image(
         .cloned()
         .ok_or("尚未配置生图 / 修图模型，请先在「设置 → AI 模型 & Key」中添加生图模型。")?;
 
+    let ocr_engine_edit = cfg.ocr_engine.clone();
+    let ocr_enabled_edit = cfg.ocr_mode_enabled;
     let (png_b64, ocr_text) = if let Some(src_b64) = request.source_image_base64 {
         tauri::async_runtime::spawn_blocking(move || {
             let raw = src_b64.split_once(',').map(|(_, b)| b).unwrap_or(&src_b64);
@@ -1181,14 +1189,18 @@ async fn ai_edit_image(
             let dyn_img = image::load_from_memory(&bytes)
                 .map_err(|e| format!("Decode source image failed: {e}"))?;
             let rgba = dyn_img.to_rgba8();
-            let ocr_res = ocr::recognize_rgba(&rgba);
+            let txt = if ocr_enabled_edit {
+                let ocr_res = ocr::recognize_rgba_with_engine(&rgba, &ocr_engine_edit);
+                if ocr_res.full_text.trim().is_empty() {
+                    None
+                } else {
+                    Some(ocr_res.full_text)
+                }
+            } else {
+                None
+            };
             let png_bytes = encode_fast_png(&rgba)?;
             let b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
-            let txt = if ocr_res.full_text.trim().is_empty() {
-                None
-            } else {
-                Some(ocr_res.full_text)
-            };
             Ok::<_, String>((b64, txt))
         })
         .await
@@ -1199,14 +1211,18 @@ async fn ai_edit_image(
             .get_pinned(&request.image_id)
             .ok_or("未找到当前截图数据")?;
         tauri::async_runtime::spawn_blocking(move || {
-            let ocr_res = ocr::recognize_rgba(&img.rgba);
+            let txt = if ocr_enabled_edit {
+                let ocr_res = ocr::recognize_rgba_with_engine(&img.rgba, &ocr_engine_edit);
+                if ocr_res.full_text.trim().is_empty() {
+                    None
+                } else {
+                    Some(ocr_res.full_text)
+                }
+            } else {
+                None
+            };
             let png_bytes = encode_fast_png(&img.rgba)?;
             let b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
-            let txt = if ocr_res.full_text.trim().is_empty() {
-                None
-            } else {
-                Some(ocr_res.full_text)
-            };
             Ok::<_, String>((b64, txt))
         })
         .await
@@ -1278,7 +1294,10 @@ async fn ai_translate_image_inplace(
         .ok_or("未找到当前截图数据")?;
 
     // Pure-text pipeline: local native OCR only, ZERO image encoding / ZERO image tokens!
-    let ocr_res = tauri::async_runtime::spawn_blocking(move || ocr::recognize_rgba(&img.rgba))
+    let ocr_engine_for_inplace = cfg.ocr_engine.clone();
+    let ocr_res = tauri::async_runtime::spawn_blocking(move || {
+        ocr::recognize_rgba_with_engine(&img.rgba, &ocr_engine_for_inplace)
+    })
         .await
         .map_err(|e| format!("Task join error: {e}"))?;
 
@@ -1346,7 +1365,8 @@ fn start_ai_stream(
         .and_then(|id| state.capture.get_pinned(id))
         .map(|img| img.rgba);
 
-    let need_ocr = request.mode == "ocr_translate";
+    let need_ocr = request.mode == "ocr_translate" && cfg.ocr_mode_enabled;
+    let ocr_engine = cfg.ocr_engine.clone();
     let win_label = request.window_label.clone();
     let req_id = request.request_id.clone();
 
@@ -1354,7 +1374,7 @@ fn start_ai_stream(
         let (jpeg_b64, ocr_text) = match pinned_rgba {
             Some(rgba) => tauri::async_runtime::spawn_blocking(move || {
                 if need_ocr {
-                    let ocr_res = ocr::recognize_rgba(&rgba);
+                    let ocr_res = ocr::recognize_rgba_with_engine(&rgba, &ocr_engine);
                     if !ocr_res.full_text.trim().is_empty() {
                         // Local OCR succeeded -> skip JPEG encoding (0 image tokens!)
                         (None, Some(ocr_res))
@@ -1540,6 +1560,7 @@ pub fn run() {
             check_system_permissions,
             request_system_permission,
             get_default_shortcuts,
+            get_available_ocr_engines,
             get_config,
             update_config,
             fetch_ai_models,

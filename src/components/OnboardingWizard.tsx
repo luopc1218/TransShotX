@@ -20,7 +20,7 @@ import {
   Keyboard,
   X,
 } from "lucide-react";
-import type { AppConfig, ThemeMode, UiLanguage } from "../types";
+import type { AppConfig, OcrEngineOption, ThemeMode, UiLanguage } from "../types";
 import type { PermissionStatus } from "./PermissionGate";
 import { useI18n, UI_LANGUAGE_OPTIONS } from "../i18n";
 import { CustomSelect } from "./CustomSelect";
@@ -49,6 +49,11 @@ export const OnboardingWizard: React.FC<Props> = ({
 
   const [step, setStep] = useState<0 | 1 | 2>(0);
   const [aiEnabled, setAiEnabled] = useState<boolean>(initialConfig.ai_enabled ?? true);
+  const [ocrModeEnabled, setOcrModeEnabled] = useState<boolean>(
+    initialConfig.ocr_mode_enabled ?? true
+  );
+  const [ocrEngine, setOcrEngine] = useState<string>(initialConfig.ocr_engine || "auto");
+  const [ocrEngines, setOcrEngines] = useState<OcrEngineOption[]>([]);
   const [autostart, setAutostart] = useState<boolean>(false);
   const [theme, setTheme] = useState<ThemeMode>(initialConfig.theme || "system");
   const [clipFeedback, setClipFeedback] = useState<boolean>(
@@ -64,6 +69,9 @@ export const OnboardingWizard: React.FC<Props> = ({
   useEffect(() => {
     invoke<boolean>("get_autostart_enabled")
       .then(setAutostart)
+      .catch(() => {});
+    invoke<OcrEngineOption[]>("get_available_ocr_engines")
+      .then(setOcrEngines)
       .catch(() => {});
   }, []);
 
@@ -113,6 +121,8 @@ export const OnboardingWizard: React.FC<Props> = ({
         ...initialConfig,
         ui_language: uiLang,
         ai_enabled: aiEnabled,
+        ocr_mode_enabled: ocrModeEnabled,
+        ocr_engine: ocrEngine,
         theme,
         clipboard_notify: clipFeedback,
         clipboard_sound_enabled: clipFeedback,
@@ -304,6 +314,66 @@ export const OnboardingWizard: React.FC<Props> = ({
                     />
                   </button>
                 </div>
+
+                {/* OCR Mode & Engine Selector (when AI Mode is ON) */}
+                {aiEnabled && (
+                  <div className="rounded-2xl bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800/80 p-3.5 space-y-3">
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="flex items-center gap-3">
+                        <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                          <ScanText className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                            {t("ocrModeTitle")}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                            {t("ocrModeDesc")}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={ocrModeEnabled}
+                        onClick={() => setOcrModeEnabled((v) => !v)}
+                        className={`relative w-11 h-6 rounded-full transition-colors cursor-pointer shrink-0 ${
+                          ocrModeEnabled
+                            ? "bg-blue-600 dark:bg-cyan-500"
+                            : "bg-slate-300 dark:bg-slate-700"
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
+                            ocrModeEnabled ? "translate-x-5" : "translate-x-0"
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {ocrModeEnabled && ocrEngines.length > 0 && (
+                      <div className="pt-2.5 border-t border-slate-200/70 dark:border-slate-800/70 flex items-center justify-between gap-3">
+                        <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 pl-1">
+                          {t("ocrEngineLabel")}
+                        </span>
+                        <CustomSelect
+                          size="sm"
+                          menuAlign="right"
+                          className="w-[230px] shrink-0"
+                          value={ocrEngine}
+                          options={ocrEngines.map((eng) => ({
+                            value: eng.id,
+                            label: eng.available
+                              ? eng.name
+                              : `${eng.name} (${t("ocrEngineNotInstalled")})`,
+                            sublabel: eng.note,
+                          }))}
+                          onChange={setOcrEngine}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Autostart */}
                 <div className="rounded-2xl bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800/80 p-3.5 flex items-center justify-between gap-4">

@@ -36,6 +36,7 @@ import {
   Sliders,
   AppWindow,
   Globe,
+  ScanText,
 } from "lucide-react";
 import {
   TARGET_LANGUAGES,
@@ -44,6 +45,7 @@ import {
   isImageModelName,
   type AiProfile,
   type AppConfig,
+  type OcrEngineOption,
   type ProviderType,
   type ShortcutsConfig,
   type ThemeMode,
@@ -90,6 +92,7 @@ export const SettingsWindow: React.FC = () => {
 
   // General tab states
   const [appVersion, setAppVersion] = useState("0.1.0");
+  const [ocrEngines, setOcrEngines] = useState<OcrEngineOption[]>([]);
   const [autostart, setAutostart] = useState(false);
   const [autostartBusy, setAutostartBusy] = useState(false);
   const [permStatus, setPermStatus] = useState<PermissionStatus | null>(null);
@@ -157,6 +160,7 @@ export const SettingsWindow: React.FC = () => {
   useEffect(() => {
     invoke<AppConfig>("get_config").then(setConfig);
     invoke<string>("get_app_version").then(setAppVersion).catch(() => {});
+    invoke<OcrEngineOption[]>("get_available_ocr_engines").then(setOcrEngines).catch(() => {});
     invoke<boolean>("get_autostart_enabled").then(setAutostart).catch(() => {});
     invoke<PermissionStatus>("check_system_permissions").then(setPermStatus).catch(() => {});
 
@@ -596,6 +600,75 @@ export const SettingsWindow: React.FC = () => {
                   />
                 </button>
               </div>
+
+              {/* OCR Mode & Engine Selector (visible when AI Mode is ON) */}
+              {aiEnabled && (
+                <div className="rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-4 space-y-3 shadow-xs">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-3">
+                      <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                        <ScanText className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                          {t("ocrModeTitle")}
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          {t("ocrModeDesc")}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={config.ocr_mode_enabled ?? true}
+                      onClick={() =>
+                        persistConfig({
+                          ...config,
+                          ocr_mode_enabled: !(config.ocr_mode_enabled ?? true),
+                        })
+                      }
+                      className={`relative w-11 h-6 rounded-full transition-colors cursor-pointer shrink-0 ${
+                        (config.ocr_mode_enabled ?? true)
+                          ? "bg-blue-600 dark:bg-cyan-500"
+                          : "bg-slate-300 dark:bg-slate-700"
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
+                          (config.ocr_mode_enabled ?? true) ? "translate-x-5" : "translate-x-0"
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {(config.ocr_mode_enabled ?? true) && ocrEngines.length > 0 && (
+                    <div className="pt-3 border-t border-slate-200/70 dark:border-slate-800/70 flex items-center justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                          {t("ocrEngineLabel")}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                          {ocrEngines.find((e) => e.id === (config.ocr_engine || "auto"))?.note}
+                        </div>
+                      </div>
+                      <CustomSelect
+                        className="w-[235px] shrink-0"
+                        menuAlign="right"
+                        value={config.ocr_engine || "auto"}
+                        options={ocrEngines.map((eng) => ({
+                          value: eng.id,
+                          label: eng.available
+                            ? eng.name
+                            : `${eng.name} (${t("ocrEngineNotInstalled")})`,
+                          sublabel: eng.note,
+                        }))}
+                        onChange={(val) => persistConfig({ ...config, ocr_engine: val })}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Launch at Login */}
               <div className="rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-4 flex items-center justify-between gap-4 shadow-xs">

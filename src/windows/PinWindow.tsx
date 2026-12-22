@@ -271,9 +271,15 @@ export const PinWindow: React.FC<Props> = ({ imageId, autoTranslate }) => {
     }
   }, [imageId, textProfileId, presetId, targetLang, startSmoothBuffer]);
 
-  // Unified Primary Flow: Local Native OCR + Pure-Text AI Translation (0 image tokens) + 1:1 Native Crisp Font In-Place Replace
+  // Unified Primary Flow:
+  // - OCR Mode ON (default): Local Native OCR + Pure-Text AI Translation (0 image tokens) + 1:1 Native Crisp Font In-Place Replace
+  // - OCR Mode OFF (Vision LLM mode): Send image directly to Vision AI model for OCR + translation
   const triggerUnifiedTranslate = useCallback(async () => {
     if (!imageId || !image?.image_data_url || isEditingImage || isStreamingFallback) return;
+    if (config && config.ocr_mode_enabled === false) {
+      triggerVisionFallbackTranslate();
+      return;
+    }
     setIsEditingImage(true);
     setEditingStatusText("本地 OCR 识别并纯文本翻译中...");
     setEditError("");
@@ -319,6 +325,7 @@ export const PinWindow: React.FC<Props> = ({ imageId, autoTranslate }) => {
   }, [
     imageId,
     image,
+    config,
     isEditingImage,
     isStreamingFallback,
     textProfileId,

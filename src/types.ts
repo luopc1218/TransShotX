@@ -90,8 +90,18 @@ export interface CaptureRegion {
   display_y: number;
 }
 
+export interface OcrEngineOption {
+  id: string;
+  name: string;
+  available: boolean;
+  recommended: boolean;
+  note: string;
+}
+
 export interface AppConfig {
   ai_enabled: boolean;
+  ocr_mode_enabled?: boolean;
+  ocr_engine?: string;
   clipboard_notify: boolean;
   clipboard_sound_enabled: boolean;
   clipboard_sound_name: string;

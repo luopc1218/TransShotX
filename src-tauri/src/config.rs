@@ -159,10 +159,18 @@ fn default_ui_language() -> String {
     "system".into()
 }
 
+fn default_ocr_engine() -> String {
+    "auto".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default = "default_true")]
     pub ai_enabled: bool,
+    #[serde(default = "default_true")]
+    pub ocr_mode_enabled: bool,
+    #[serde(default = "default_ocr_engine")]
+    pub ocr_engine: String,
     #[serde(default = "default_true")]
     pub clipboard_notify: bool,
     #[serde(default = "default_true")]
@@ -200,6 +208,8 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             ai_enabled: true,
+            ocr_mode_enabled: true,
+            ocr_engine: default_ocr_engine(),
             clipboard_notify: true,
             clipboard_sound_enabled: true,
             clipboard_sound_name: default_sound_name(),
