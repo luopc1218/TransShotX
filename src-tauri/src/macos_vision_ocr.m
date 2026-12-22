@@ -115,8 +115,8 @@ char* transshotx_macos_vision_ocr(const uint8_t* rgba, uint32_t width, uint32_t 
         request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
         request.usesLanguageCorrection = YES;
 
-        if (@available(macOS 13.0, *)) {
-            request.automaticallyDetectsLanguage = YES;
+        if ([request respondsToSelector:@selector(setAutomaticallyDetectsLanguage:)]) {
+            [request setValue:@YES forKey:@"automaticallyDetectsLanguage"];
         } else {
             request.recognitionLanguages = @[
                 @"zh-Hans", @"zh-Hant", @"en-US", @"ja-JP", @"ko-KR",
