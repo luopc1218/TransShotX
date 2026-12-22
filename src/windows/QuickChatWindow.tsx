@@ -22,10 +22,12 @@ import {
 } from "../types";
 import { SimpleMarkdown } from "../components/SimpleMarkdown";
 import { CustomSelect } from "../components/CustomSelect";
+import { useI18n } from "../i18n";
 import { detectOs, isCloseWindowShortcut } from "../utils/shortcuts";
 import { SmoothTextBuffer } from "../utils/smoothStream";
 
 export const QuickChatWindow: React.FC = () => {
+  const { t } = useI18n();
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [profileId, setProfileId] = useState("");
   const [presetId, setPresetId] = useState("");
@@ -210,8 +212,8 @@ export const QuickChatWindow: React.FC = () => {
       >
         <div data-tauri-drag-region className="flex items-center gap-2">
           <MessageSquare className="w-4 h-4 text-blue-600 dark:text-cyan-400" />
-          <span className="text-xs font-semibold">快速 AI 对话</span>
-          <span className="text-[10px] text-slate-400 dark:text-slate-500">Esc 隐藏</span>
+          <span className="text-xs font-semibold">{t("quickChatTitle")}</span>
+          <span className="text-[10px] text-slate-400 dark:text-slate-500">{t("escHide")}</span>
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -332,7 +334,7 @@ export const QuickChatWindow: React.FC = () => {
                 handleSend();
               }
             }}
-            placeholder="输入你的问题（Enter 发送，Shift+Enter 换行）..."
+            placeholder={t("quickChatPlaceholder")}
             className="flex-1 resize-none bg-transparent text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 outline-none select-text"
           />
           <button

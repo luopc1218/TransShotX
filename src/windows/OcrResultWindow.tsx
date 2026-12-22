@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ScanText, Copy, Check, X, WrapText } from "lucide-react";
 import { detectOs, isCloseWindowShortcut } from "../utils/shortcuts";
+import { useI18n } from "../i18n";
 
 interface OcrPopupPayload {
   engine: string;
@@ -10,6 +11,7 @@ interface OcrPopupPayload {
 }
 
 export const OcrResultWindow: React.FC = () => {
+  const { t } = useI18n();
   const [engine, setEngine] = useState("本地 OCR");
   const [rawText, setRawText] = useState("");
   const [text, setText] = useState("");
@@ -117,7 +119,7 @@ export const OcrResultWindow: React.FC = () => {
             </div>
           )}
           <ScanText className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-          <span className="text-xs font-semibold">OCR 文本提取</span>
+          <span className="text-xs font-semibold">{t("ocrResultTitle")}</span>
           <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-medium">
             {engine}
           </span>
@@ -172,7 +174,7 @@ export const OcrResultWindow: React.FC = () => {
           }`}
         >
           <WrapText className="w-3.5 h-3.5" />
-          合并换行
+          {t("unwrapLines")}
         </button>
 
         <div className="flex items-center gap-2">
@@ -187,7 +189,7 @@ export const OcrResultWindow: React.FC = () => {
               ) : (
                 <Copy className="w-3.5 h-3.5" />
               )}
-              {copiedMode === "sel" ? "已复制选中" : "复制选中"}
+              {copiedMode === "sel" ? t("copiedSelected") : t("copySelected")}
             </button>
           )}
           <button
@@ -201,7 +203,7 @@ export const OcrResultWindow: React.FC = () => {
             ) : (
               <Copy className="w-3.5 h-3.5" />
             )}
-            {copiedMode === "all" ? "已复制全部" : "复制全部"}
+            {copiedMode === "all" ? t("copiedAll") : t("copyAll")}
           </button>
         </div>
       </div>

@@ -35,6 +35,7 @@ import {
   ChevronRight,
   Sliders,
   AppWindow,
+  Globe,
 } from "lucide-react";
 import {
   TARGET_LANGUAGES,
@@ -46,7 +47,9 @@ import {
   type ProviderType,
   type ShortcutsConfig,
   type ThemeMode,
+  type UiLanguage,
 } from "../types";
+import { useI18n, UI_LANGUAGE_OPTIONS } from "../i18n";
 import { applyDomTheme } from "../hooks/useTheme";
 import {
   detectOs,
@@ -69,6 +72,7 @@ interface UpdateCheckResult {
 }
 
 export const SettingsWindow: React.FC = () => {
+  const { t } = useI18n();
   const [tab, setTab] = useState<TabKey>("general");
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [saving, setSaving] = useState(false);
@@ -407,10 +411,10 @@ export const SettingsWindow: React.FC = () => {
 
         <nav className="space-y-1 flex-1">
           {[
-            { key: "general" as TabKey, label: "通用", icon: SlidersHorizontal, show: true },
-            { key: "models" as TabKey, label: "AI 模型 & Key", icon: KeyRound, show: aiEnabled },
-            { key: "shortcuts" as TabKey, label: "外观与快捷键", icon: Keyboard, show: true },
-            { key: "presets" as TabKey, label: "场景与游戏术语表", icon: BookOpen, show: aiEnabled },
+            { key: "general" as TabKey, label: t("tabGeneral"), icon: SlidersHorizontal, show: true },
+            { key: "models" as TabKey, label: t("tabModels"), icon: KeyRound, show: aiEnabled },
+            { key: "shortcuts" as TabKey, label: t("tabShortcuts"), icon: Keyboard, show: true },
+            { key: "presets" as TabKey, label: t("tabPresets"), icon: BookOpen, show: aiEnabled },
           ]
             .filter((item) => item.show)
             .map((item) => {
@@ -437,9 +441,9 @@ export const SettingsWindow: React.FC = () => {
         <div className="mt-auto pt-3 border-t border-slate-200/90 dark:border-slate-800/80 space-y-2.5 px-1">
           <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-950/80 border border-slate-200/80 dark:border-slate-800">
             {[
-              { value: "light" as ThemeMode, label: "亮色", icon: Sun },
-              { value: "dark" as ThemeMode, label: "暗色", icon: Moon },
-              { value: "system" as ThemeMode, label: "自动", icon: Laptop },
+              { value: "light" as ThemeMode, label: t("themeLight"), icon: Sun },
+              { value: "dark" as ThemeMode, label: t("themeDark"), icon: Moon },
+              { value: "system" as ThemeMode, label: t("themeAuto"), icon: Laptop },
             ].map((item) => {
               const Icon = item.icon;
               const isSelected = currentTheme === item.value;
@@ -464,27 +468,27 @@ export const SettingsWindow: React.FC = () => {
             {aiEnabled && (
               <>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="shrink-0">对话模型</span>
+                  <span className="shrink-0">{t("chatModelLabel")}</span>
                   <span
-                    title={activeProfile?.name || activeProfile?.model || "未配置"}
+                    title={activeProfile?.name || activeProfile?.model || t("unconfigured")}
                     className="min-w-0 flex-1 text-right text-blue-600 dark:text-cyan-400 truncate"
                   >
-                    {activeProfile?.name || activeProfile?.model || "未配置"}
+                    {activeProfile?.name || activeProfile?.model || t("unconfigured")}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="shrink-0">生图模型</span>
+                  <span className="shrink-0">{t("imageModelLabel")}</span>
                   <span
-                    title={activeImageProfile?.name || activeImageProfile?.model || "未配置"}
+                    title={activeImageProfile?.name || activeImageProfile?.model || t("unconfigured")}
                     className="min-w-0 flex-1 text-right text-violet-600 dark:text-violet-400 truncate"
                   >
-                    {activeImageProfile?.name || activeImageProfile?.model || "未配置"}
+                    {activeImageProfile?.name || activeImageProfile?.model || t("unconfigured")}
                   </span>
                 </div>
               </>
             )}
             <div className="text-[10px] text-slate-400 dark:text-slate-500">
-              关闭此窗口将自动最小化到系统托盘
+              {t("trayHint")}
             </div>
           </div>
         </div>
@@ -495,16 +499,16 @@ export const SettingsWindow: React.FC = () => {
         {/* Top Bar */}
         <header className="h-14 px-6 border-b border-slate-200/90 dark:border-slate-800/80 flex items-center justify-between shrink-0 bg-white/70 dark:bg-slate-950/80 backdrop-blur">
           <h1 className="text-sm font-semibold text-slate-900 dark:text-white">
-            {tab === "general" && "通用设置"}
-            {tab === "models" && "AI 服务商与 API Key 配置 (BYOK)"}
-            {tab === "shortcuts" && "外观主题与全局快捷键"}
-            {tab === "presets" && "翻译场景预设与游戏专有名词表"}
+            {tab === "general" && t("headerGeneral")}
+            {tab === "models" && t("headerModels")}
+            {tab === "shortcuts" && t("headerShortcuts")}
+            {tab === "presets" && t("headerPresets")}
           </h1>
           <div className="flex items-center gap-3">
             {saveToast && (
               <span className="text-xs text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                {saveToast}
+                {t("savedToast")}
               </span>
             )}
             {tab !== "general" && (
@@ -514,7 +518,7 @@ export const SettingsWindow: React.FC = () => {
                 className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:brightness-110 text-white text-xs font-medium shadow cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
-                {saving ? "保存中..." : "保存配置"}
+                {saving ? t("saving") : t("saveConfig")}
               </button>
             )}
           </div>
@@ -531,6 +535,32 @@ export const SettingsWindow: React.FC = () => {
           {/* TAB 1: GENERAL */}
           {tab === "general" && (
             <div className="space-y-4 max-w-2xl">
+              {/* UI Language Switcher */}
+              <div className="rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-4 flex items-center justify-between gap-4 shadow-xs">
+                <div className="flex items-center gap-3">
+                  <div className="p-2 rounded-xl bg-sky-50 dark:bg-sky-500/15 text-sky-600 dark:text-sky-400">
+                    <Globe className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                      {t("uiLanguageTitle")}
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {t("uiLanguageDesc")}
+                    </div>
+                  </div>
+                </div>
+                <CustomSelect
+                  className="w-[168px] shrink-0"
+                  menuAlign="right"
+                  value={config.ui_language || "system"}
+                  options={UI_LANGUAGE_OPTIONS}
+                  onChange={(val) =>
+                    persistConfig({ ...config, ui_language: val as UiLanguage })
+                  }
+                />
+              </div>
+
               {/* AI Mode Switch */}
               <div className="rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-4 flex items-center justify-between gap-4 shadow-xs">
                 <div className="flex items-center gap-3">
@@ -539,10 +569,10 @@ export const SettingsWindow: React.FC = () => {
                   </div>
                   <div>
                     <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                      AI 模式
+                      {t("aiModeTitle")}
                     </div>
                     <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      关闭后隐藏所有 AI 入口，仅作为轻量截图软件使用
+                      {t("aiModeDesc")}
                     </div>
                   </div>
                 </div>
@@ -573,10 +603,10 @@ export const SettingsWindow: React.FC = () => {
                   </div>
                   <div>
                     <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                      开机自动启动
+                      {t("autostartTitle")}
                     </div>
                     <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      登录系统时静默驻留后台；手动打开应用时显示主界面
+                      {t("autostartDesc")}
                     </div>
                   </div>
                 </div>
@@ -608,12 +638,10 @@ export const SettingsWindow: React.FC = () => {
                   </div>
                   <div>
                     <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                      {os === "macos" ? "在顶部菜单栏显示图标" : "在系统托盘显示图标"}
+                      {os === "macos" ? t("trayMacTitle") : t("trayWinTitle")}
                     </div>
                     <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      {os === "macos"
-                        ? "左键点击打开主界面，右键展开快捷菜单；隐藏后可通过再次启动应用打开设置"
-                        : "左键点击打开主界面，右键展开快捷菜单；隐藏后可通过再次启动应用打开设置"}
+                      {t("trayDesc")}
                     </div>
                   </div>
                 </div>
@@ -650,10 +678,10 @@ export const SettingsWindow: React.FC = () => {
                     </div>
                     <div>
                       <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                        复制成功提示
+                        {t("clipNotifyTitle")}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        写入剪贴板后在屏幕底部弹出轻提示
+                        {t("clipNotifyDesc")}
                       </div>
                     </div>
                   </div>
@@ -689,10 +717,10 @@ export const SettingsWindow: React.FC = () => {
                       </div>
                       <div>
                         <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                          复制提示音
+                          {t("clipSoundTitle")}
                         </div>
                         <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                          点击下方音效可立即试听
+                          {t("clipSoundDesc")}
                         </div>
                       </div>
                     </div>
@@ -756,20 +784,20 @@ export const SettingsWindow: React.FC = () => {
                     </div>
                     <div>
                       <div className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                        系统授权状态
+                        {t("permTitle")}
                         {permStatus?.all_granted ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[10px] font-medium">
                             <CheckCircle2 className="w-3 h-3" />
-                            已授权
+                            {t("permGranted")}
                           </span>
                         ) : (
                           <span className="px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[10px] font-medium">
-                            未授权
+                            {t("permDenied")}
                           </span>
                         )}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        {os === "macos" ? "录屏与系统录音权限" : "当前系统无需额外隐私授权"}
+                        {os === "macos" ? t("permMacDesc") : t("permOtherDesc")}
                       </div>
                     </div>
                   </div>
@@ -858,13 +886,13 @@ export const SettingsWindow: React.FC = () => {
                   </div>
                   <div className="min-w-0">
                     <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                      截图默认保存目录
+                      {t("saveDirTitle")}
                     </div>
                     <div
-                      title={config.save_dir || "桌面 (Desktop)"}
+                      title={config.save_dir || t("saveDirDefault")}
                       className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate font-mono"
                     >
-                      {config.save_dir?.trim() ? config.save_dir : "默认（桌面）"}
+                      {config.save_dir?.trim() ? config.save_dir : t("saveDirDefault")}
                     </div>
                   </div>
                 </div>
@@ -925,7 +953,7 @@ export const SettingsWindow: React.FC = () => {
                       <Languages className="w-4 h-4" />
                     </div>
                     <span className="text-sm font-semibold text-slate-900 dark:text-white">
-                      默认翻译目标语言
+                      {t("targetLangTitle")}
                     </span>
                   </div>
                   <span className="px-2.5 py-0.5 rounded-full bg-blue-50 dark:bg-cyan-500/15 text-blue-600 dark:text-cyan-300 text-xs font-medium">
@@ -956,12 +984,12 @@ export const SettingsWindow: React.FC = () => {
               {config.profiles.length > 0 && (
                 <div className="rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-4 space-y-3 shadow-xs">
                   <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                    默认模型分配
+                    {t("defaultAssignTitle")}
                   </div>
                   <div className="grid grid-cols-2 gap-3 text-xs">
                     <div className="space-y-1.5">
                       <label className="block text-slate-500 dark:text-slate-400">
-                        默认对话 / 翻译模型
+                        {t("defaultChatModel")}
                       </label>
                       <CustomSelect
                         value={activeProfile?.id || ""}
@@ -979,7 +1007,7 @@ export const SettingsWindow: React.FC = () => {
                     </div>
                     <div className="space-y-1.5">
                       <label className="block text-slate-500 dark:text-slate-400">
-                        默认修图 / 生图模型（可选）
+                        {t("defaultImageModel")}
                       </label>
                       <CustomSelect
                         value={config.active_image_profile_id || ""}
@@ -1005,14 +1033,14 @@ export const SettingsWindow: React.FC = () => {
               {/* AI Services Section Header */}
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                  AI 模型服务 ({config.profiles.length})
+                  {t("aiServicesTitle")} ({config.profiles.length})
                 </h2>
                 <button
                   onClick={addCustomProfile}
                   className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-blue-50 dark:bg-cyan-500/15 hover:bg-blue-100 dark:hover:bg-cyan-500/25 border border-blue-200 dark:border-cyan-500/30 text-xs font-medium text-blue-700 dark:text-cyan-300 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  新增模型
+                  {t("addModel")}
                 </button>
               </div>
 
@@ -1473,13 +1501,13 @@ export const SettingsWindow: React.FC = () => {
               {/* Theme Selector */}
               <div className="rounded-2xl bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 p-4 space-y-3 text-xs shadow-xs">
                 <h2 className="text-xs font-semibold text-blue-600 dark:text-cyan-400 uppercase tracking-wider">
-                  外观主题
+                  {t("themeSection")}
                 </h2>
                 <div className="grid grid-cols-3 gap-2.5">
                   {[
-                    { value: "system" as ThemeMode, title: "跟随系统", icon: Laptop },
-                    { value: "light" as ThemeMode, title: "亮色", icon: Sun },
-                    { value: "dark" as ThemeMode, title: "暗色", icon: Moon },
+                    { value: "system" as ThemeMode, title: t("themeSystem"), icon: Laptop },
+                    { value: "light" as ThemeMode, title: t("themeLight"), icon: Sun },
+                    { value: "dark" as ThemeMode, title: t("themeDark"), icon: Moon },
                   ].map((opt) => {
                     const Icon = opt.icon;
                     return (
@@ -1505,22 +1533,22 @@ export const SettingsWindow: React.FC = () => {
               <div className="rounded-2xl bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 p-4 space-y-3 shadow-xs">
                 <div className="flex items-center justify-between">
                   <h2 className="text-xs font-semibold text-blue-600 dark:text-cyan-400 uppercase tracking-wider">
-                    全局快捷键
+                    {t("shortcutsSection")}
                   </h2>
                   <button
                     onClick={resetDefaultShortcuts}
                     className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer shrink-0"
                   >
                     <RotateCcw className="w-3 h-3" />
-                    恢复默认
+                    {t("resetDefault")}
                   </button>
                 </div>
                 <div className="grid grid-cols-2 gap-3 text-xs">
                   {[
-                    { key: "region_capture" as const, label: "自定义区域截图", show: true },
-                    { key: "fullscreen_capture" as const, label: "全屏截图", show: true },
-                    { key: "quick_chat" as const, label: "快速呼出 AI 对话", show: aiEnabled },
-                    { key: "quick_translate" as const, label: "呼出临时文本翻译框", show: aiEnabled },
+                    { key: "region_capture" as const, label: t("scRegion"), show: true },
+                    { key: "fullscreen_capture" as const, label: t("scFullscreen"), show: true },
+                    { key: "quick_chat" as const, label: t("scQuickChat"), show: aiEnabled },
+                    { key: "quick_translate" as const, label: t("scQuickTranslate"), show: aiEnabled },
                   ]
                     .filter((item) => item.show)
                     .map((item) => {

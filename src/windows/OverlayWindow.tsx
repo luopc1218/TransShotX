@@ -16,6 +16,7 @@ import {
   ScanText,
 } from "lucide-react";
 import type { AppConfig, GlobalRect, OverlayMonitorInfo, WindowRectInfo } from "../types";
+import { useI18n } from "../i18n";
 
 type ToolType = "select" | "rect" | "arrow" | "brush" | "mosaic";
 type ResizeHandle = "nw" | "ne" | "sw" | "se" | "n" | "s" | "w" | "e";
@@ -80,6 +81,7 @@ interface OverlaySyncPayload {
  * - Cross-monitor sync is coalesced to 1 IPC emit per animation frame
  */
 export const OverlayWindow: React.FC = () => {
+  const { t } = useI18n();
   const params = new URLSearchParams(window.location.search);
   const myIdx = Number(params.get("idx") || "0");
 
@@ -1539,28 +1541,28 @@ export const OverlayWindow: React.FC = () => {
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 text-white text-xs font-medium shadow-md shadow-cyan-500/20 transition cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              AI 识图翻译
+              {t("overlayAiTranslate")}
             </button>
           )}
 
           <button
-            title="离线 OCR 提取文字"
+            title={t("overlayOcr")}
             onClick={() => handleAction("ocr_copy")}
             disabled={submitting}
             className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg hover:bg-slate-200/80 dark:hover:bg-slate-800 text-xs transition cursor-pointer"
           >
             <ScanText className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-            OCR
+            {t("overlayOcr")}
           </button>
 
           <button
-            title="仅打开截图窗"
+            title={t("overlayPin")}
             onClick={() => handleAction("pin_only")}
             disabled={submitting}
             className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg hover:bg-slate-200/80 dark:hover:bg-slate-800 text-xs transition cursor-pointer"
           >
             <Pin className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" />
-            贴图
+            {t("overlayPin")}
           </button>
 
           <button

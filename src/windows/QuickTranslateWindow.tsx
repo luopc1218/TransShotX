@@ -23,10 +23,12 @@ import {
 } from "../types";
 import { SimpleMarkdown } from "../components/SimpleMarkdown";
 import { CustomSelect } from "../components/CustomSelect";
+import { useI18n } from "../i18n";
 import { detectOs, isCloseWindowShortcut } from "../utils/shortcuts";
 import { SmoothTextBuffer } from "../utils/smoothStream";
 
 export const QuickTranslateWindow: React.FC = () => {
+  const { t } = useI18n();
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [profileId, setProfileId] = useState("");
   const [targetLang, setTargetLang] = useState("简体中文");
@@ -290,8 +292,8 @@ export const QuickTranslateWindow: React.FC = () => {
             </div>
           )}
           <Languages className="w-4 h-4 text-blue-600 dark:text-cyan-400" />
-          <span className="text-xs font-semibold">临时文本翻译</span>
-          <span className="text-[10px] text-slate-400 dark:text-slate-500">Esc 隐藏</span>
+          <span className="text-xs font-semibold">{t("quickTranslateTitle")}</span>
+          <span className="text-[10px] text-slate-400 dark:text-slate-500">{t("escHide")}</span>
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -349,7 +351,7 @@ export const QuickTranslateWindow: React.FC = () => {
                 handleTranslate();
               }
             }}
-            placeholder="输入或粘贴要翻译的文本（按 Enter 立即翻译，Shift+Enter 换行）..."
+            placeholder={t("quickTranslatePlaceholder")}
             className="w-full min-h-[150px] resize-y bg-transparent text-sm leading-relaxed text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 outline-none select-text"
           />
           <div className="flex justify-end mt-2">
@@ -359,7 +361,7 @@ export const QuickTranslateWindow: React.FC = () => {
               className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-gradient-to-r from-blue-600 to-cyan-500 hover:brightness-110 disabled:opacity-40 text-white text-xs font-medium transition cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              {isTranslating ? "翻译中..." : "翻译"}
+              {isTranslating ? t("translating") : t("translateBtn")}
             </button>
           </div>
         </div>

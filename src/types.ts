@@ -79,6 +79,8 @@ export type ClipboardPolicy = "manual" | "auto_image" | "auto_translation";
 
 export type ThemeMode = "system" | "light" | "dark";
 
+export type UiLanguage = "system" | "zh-CN" | "en" | "ja";
+
 export interface CaptureRegion {
   x: number;
   y: number;
@@ -96,6 +98,7 @@ export interface AppConfig {
   show_in_dock?: boolean;
   show_in_tray?: boolean;
   save_dir?: string;
+  ui_language?: UiLanguage;
   active_profile_id: string;
   active_image_profile_id: string;
   profiles: AiProfile[];

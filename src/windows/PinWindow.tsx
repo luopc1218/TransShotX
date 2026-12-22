@@ -38,6 +38,7 @@ import {
 } from "../types";
 import { SimpleMarkdown } from "../components/SimpleMarkdown";
 import { CustomSelect } from "../components/CustomSelect";
+import { useI18n } from "../i18n";
 import { SmoothTextBuffer } from "../utils/smoothStream";
 import {
   renderInplaceTranslatedImage,
@@ -99,6 +100,7 @@ const QUICK_EDIT_PROMPTS = [
 ];
 
 export const PinWindow: React.FC<Props> = ({ imageId, autoTranslate }) => {
+  const { t } = useI18n();
   const [image, setImage] = useState<PinnedImagePayload | null>(null);
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [activeTab, setActiveTab] = useState<StudioTab>("translate");
@@ -638,7 +640,7 @@ export const PinWindow: React.FC<Props> = ({ imageId, autoTranslate }) => {
               }`}
             >
               <Languages className="w-3 h-3" />
-              识图翻译
+              {t("pinTabTranslate")}
             </button>
             <button
               onClick={() => setActiveTab("pixel_edit")}
@@ -649,7 +651,7 @@ export const PinWindow: React.FC<Props> = ({ imageId, autoTranslate }) => {
               }`}
             >
               <Wand2 className="w-3 h-3" />
-              AI 修图
+              {t("pinTabPixelEdit")}
             </button>
           </div>
         )}
@@ -825,7 +827,7 @@ export const PinWindow: React.FC<Props> = ({ imageId, autoTranslate }) => {
                 ) : (
                   <ScanText className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                 )}
-                {extractedLocalOcr ? "已提取" : "提取文字"}
+                {extractedLocalOcr ? t("pinExtracted") : t("pinExtractText")}
               </button>
               <button
                 onClick={handleCopyCurrentImage}
@@ -836,14 +838,14 @@ export const PinWindow: React.FC<Props> = ({ imageId, autoTranslate }) => {
                 ) : (
                   <Copy className="w-3.5 h-3.5" />
                 )}
-                {copiedImg ? "已复制" : "复制图片"}
+                {copiedImg ? t("copied") : t("copyImage")}
               </button>
               <button
                 onClick={handleSaveCurrentImage}
                 className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs text-slate-700 dark:text-slate-200 transition cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
-                保存
+                {t("save")}
               </button>
             </div>
           </div>
@@ -990,8 +992,8 @@ export const PinWindow: React.FC<Props> = ({ imageId, autoTranslate }) => {
                           <Sparkles className="w-4 h-4" />
                         )}
                         {isEditingImage
-                          ? editingStatusText || "正在识图翻译..."
-                          : `一键识图原位翻译（${targetLang}）`}
+                          ? editingStatusText || "..."
+                          : `${t("pinOneClickTranslate")}（${targetLang}）`}
                       </button>
                     )
                   )}

@@ -155,6 +155,10 @@ fn default_sound_name() -> String {
     "Pop".into()
 }
 
+fn default_ui_language() -> String {
+    "system".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default = "default_true")]
@@ -171,6 +175,8 @@ pub struct AppConfig {
     pub show_in_tray: bool,
     #[serde(default)]
     pub save_dir: String,
+    #[serde(default = "default_ui_language")]
+    pub ui_language: String,
     pub active_profile_id: String,
     #[serde(default)]
     pub active_image_profile_id: String,
@@ -198,6 +204,7 @@ impl Default for AppConfig {
             show_in_dock: true,
             show_in_tray: true,
             save_dir: String::new(),
+            ui_language: default_ui_language(),
             active_profile_id: String::new(),
             active_image_profile_id: String::new(),
             profiles: Vec::new(),

@@ -362,17 +362,70 @@ fn register_shortcuts(app: &AppHandle, cfg: &AppConfig) {
     }
 }
 
-fn build_tray_menu(app: &AppHandle, ai_enabled: bool) -> Result<Menu<tauri::Wry>, tauri::Error> {
-    let item_region = MenuItem::with_id(app, "region", "自定义区域截图", true, None::<&str>)?;
-    let item_full = MenuItem::with_id(app, "fullscreen", "全屏截图", true, None::<&str>)?;
+fn resolve_tray_locale(ui_language: &str) -> &'static str {
+    match ui_language {
+        "zh-CN" => "zh",
+        "en" => "en",
+        "ja" => "ja",
+        _ => {
+            let env_lang = std::env::var("LANG")
+                .or_else(|_| std::env::var("LC_ALL"))
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if env_lang.starts_with("ja") {
+                "ja"
+            } else if env_lang.starts_with("zh") {
+                "zh"
+            } else {
+                "en"
+            }
+        }
+    }
+}
+
+fn build_tray_menu(
+    app: &AppHandle,
+    ai_enabled: bool,
+    ui_language: &str,
+) -> Result<Menu<tauri::Wry>, tauri::Error> {
+    let (lbl_region, lbl_full, lbl_chat, lbl_quick, lbl_settings, lbl_quit) =
+        match resolve_tray_locale(ui_language) {
+            "en" => (
+                "Capture Region",
+                "Capture Fullscreen",
+                "Quick AI Chat",
+                "Quick Text Translate",
+                "Settings",
+                "Quit TransShotX",
+            ),
+            "ja" => (
+                "範囲キャプチャ",
+                "全画面キャプチャ",
+                "クイック AI チャット",
+                "クイック翻訳",
+                "設定",
+                "TransShotX を終了",
+            ),
+            _ => (
+                "自定义区域截图",
+                "全屏截图",
+                "快速 AI 对话",
+                "临时文本翻译",
+                "设置",
+                "退出 TransShotX",
+            ),
+        };
+
+    let item_region = MenuItem::with_id(app, "region", lbl_region, true, None::<&str>)?;
+    let item_full = MenuItem::with_id(app, "fullscreen", lbl_full, true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
-    let item_settings = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
+    let item_settings = MenuItem::with_id(app, "settings", lbl_settings, true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let item_quit = MenuItem::with_id(app, "quit", "退出 TransShotX", true, None::<&str>)?;
+    let item_quit = MenuItem::with_id(app, "quit", lbl_quit, true, None::<&str>)?;
 
     if ai_enabled {
-        let item_chat = MenuItem::with_id(app, "quick_chat", "快速 AI 对话", true, None::<&str>)?;
-        let item_quick = MenuItem::with_id(app, "quick", "临时文本翻译", true, None::<&str>)?;
+        let item_chat = MenuItem::with_id(app, "quick_chat", lbl_chat, true, None::<&str>)?;
+        let item_quick = MenuItem::with_id(app, "quick", lbl_quick, true, None::<&str>)?;
         Menu::with_items(
             app,
             &[
@@ -401,9 +454,9 @@ fn build_tray_menu(app: &AppHandle, ai_enabled: bool) -> Result<Menu<tauri::Wry>
     }
 }
 
-fn sync_tray_menu(app: &AppHandle, ai_enabled: bool) {
+fn sync_tray_menu(app: &AppHandle, ai_enabled: bool, ui_language: &str) {
     if let Some(tray) = app.tray_by_id("main-tray") {
-        if let Ok(menu) = build_tray_menu(app, ai_enabled) {
+        if let Ok(menu) = build_tray_menu(app, ai_enabled, ui_language) {
             let _ = tray.set_menu(Some(menu));
         }
     }
@@ -653,7 +706,7 @@ fn update_config(app: AppHandle, state: State<AppState>, config: AppConfig) -> R
     save_config(&config)?;
     register_shortcuts(&app, &config);
     apply_theme_to_windows(&app, &config.theme);
-    sync_tray_menu(&app, config.ai_enabled);
+    sync_tray_menu(&app, config.ai_enabled, &config.ui_language);
     apply_visibility_preferences(&app, config.show_in_tray);
     let _ = app.emit("config-updated", &config);
     *state.config.lock() = config;
@@ -1279,8 +1332,12 @@ fn start_ai_stream(
     Ok(())
 }
 
-fn setup_tray(app: &tauri::App, ai_enabled: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let menu = build_tray_menu(app.handle(), ai_enabled)?;
+fn setup_tray(
+    app: &tauri::App,
+    ai_enabled: bool,
+    ui_language: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let menu = build_tray_menu(app.handle(), ai_enabled, ui_language)?;
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
 
     let mut tray_builder = TrayIconBuilder::with_id("main-tray")
@@ -1361,7 +1418,7 @@ pub fn run() {
         ))
         .manage(app_state)
         .setup(move |app| {
-            setup_tray(app, initial_config.ai_enabled)?;
+            setup_tray(app, initial_config.ai_enabled, &initial_config.ui_language)?;
             register_shortcuts(app.handle(), &initial_config);
             apply_theme_to_windows(app.handle(), &initial_config.theme);
             apply_visibility_preferences(app.handle(), initial_config.show_in_tray);
