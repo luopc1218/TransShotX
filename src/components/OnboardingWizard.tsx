@@ -36,6 +36,8 @@ interface Props {
   onComplete: (saved: AppConfig) => void;
 }
 
+const ONBOARDING_STEP_KEY = "transshotx_onboarding_step";
+
 export const OnboardingWizard: React.FC<Props> = ({
   initialConfig,
   permStatus,
@@ -47,7 +49,16 @@ export const OnboardingWizard: React.FC<Props> = ({
   const { t } = useI18n();
   const os = detectOs();
 
-  const [step, setStep] = useState<0 | 1 | 2>(0);
+  // Restore last onboarding step (critical on macOS where granting Screen Recording restarts the app on Step 3)
+  const [step, setStep] = useState<0 | 1 | 2>(() => {
+    try {
+      const saved = Number(localStorage.getItem(ONBOARDING_STEP_KEY));
+      if (saved === 1 || saved === 2) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 0;
+  });
   const [aiEnabled, setAiEnabled] = useState<boolean>(initialConfig.ai_enabled ?? true);
   const [ocrModeEnabled, setOcrModeEnabled] = useState<boolean>(
     initialConfig.ocr_mode_enabled ?? true
@@ -99,18 +110,46 @@ export const OnboardingWizard: React.FC<Props> = ({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [recordingShortcut, os]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(ONBOARDING_STEP_KEY, String(step));
+    } catch {
+      // ignore storage errors
+    }
+  }, [step]);
+
+  /** Persist draft preferences (while keeping onboarding_completed = false) so a macOS permission restart never loses user choices */
+  const persistDraft = async (overrides?: Partial<AppConfig>) => {
+    const draft: AppConfig = {
+      ...initialConfig,
+      ui_language: uiLang,
+      ai_enabled: aiEnabled,
+      ocr_mode_enabled: ocrModeEnabled,
+      ocr_engine: ocrEngine,
+      theme,
+      clipboard_notify: clipFeedback,
+      clipboard_sound_enabled: clipFeedback,
+      shortcuts: {
+        ...initialConfig.shortcuts,
+        region_capture: regionShortcut,
+      },
+      onboarding_completed: false,
+      ...overrides,
+    };
+    await invoke("update_config", { config: draft }).catch(() => {});
+  };
+
   const handleLanguageChange = (val: string) => {
     const nextLang = val as UiLanguage;
     setUiLang(nextLang);
     // Live-apply language immediately so the wizard itself switches in real time
-    invoke("update_config", {
-      config: { ...initialConfig, ui_language: nextLang },
-    }).catch(() => {});
+    void persistDraft({ ui_language: nextLang });
   };
 
   const handleThemeChange = (nextTheme: ThemeMode) => {
     setTheme(nextTheme);
     applyDomTheme(nextTheme);
+    void persistDraft({ theme: nextTheme });
   };
 
   const handleFinish = async () => {
@@ -134,6 +173,11 @@ export const OnboardingWizard: React.FC<Props> = ({
       };
       await invoke("update_config", { config: nextConfig });
       await invoke("set_autostart_enabled", { enabled: autostart }).catch(() => {});
+      try {
+        localStorage.removeItem(ONBOARDING_STEP_KEY);
+      } catch {
+        // ignore
+      }
       onComplete(nextConfig);
     } catch (err) {
       console.error(err);
@@ -554,7 +598,11 @@ export const OnboardingWizard: React.FC<Props> = ({
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      onClick={() => onRequestPerm("screen_recording")}
+                      onClick={async () => {
+                        await persistDraft();
+                        await invoke("set_autostart_enabled", { enabled: autostart }).catch(() => {});
+                        onRequestPerm("screen_recording");
+                      }}
                       className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:brightness-110 text-white text-xs font-medium shadow-sm cursor-pointer"
                     >
                       {t("obPermGrantBtn")}
@@ -639,7 +687,13 @@ export const OnboardingWizard: React.FC<Props> = ({
           {step < 2 ? (
             <button
               type="button"
-              onClick={() => setStep((s) => (s + 1) as 0 | 1 | 2)}
+              onClick={() => {
+                if (step === 1) {
+                  void persistDraft();
+                  void invoke("set_autostart_enabled", { enabled: autostart }).catch(() => {});
+                }
+                setStep((s) => (s + 1) as 0 | 1 | 2);
+              }}
               className="flex items-center gap-1 px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:brightness-110 text-white text-xs font-medium shadow-sm transition cursor-pointer"
             >
               {t("obNextBtn")}

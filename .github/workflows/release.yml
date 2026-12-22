@@ -103,7 +103,10 @@ jobs:
             - **屏幕悬浮贴图**：Snipaste 风格无边框置顶贴图，等比例缩放
             - **离线 OCR 分栏提取**：Apple Vision / Windows WinRT（2× 放大与暗色反色增强）/ 一键安装 RapidOCR (PaddleOCR v4)
             - **0 图片 Token AI 原位译图 & AI 像素修图**：BYOK 支持 OpenAI 兼容 / Google Gemini / Claude，可选关闭 OCR 模式直连视觉大模型
+            - **全局网络代理 & 一键自动更新**：支持 HTTP / HTTPS / SOCKS5 代理，应用内直接检测并一键升级
             - **多语言与低干扰体验**：简体中文 / English / 日本語、开机静默自启、一键静默保存 PNG
+
+            > **macOS 首次安装提示「已损坏」解决方法**：拖入 Applications 后在终端执行 `xattr -cr /Applications/TransShotX.app` 即可正常打开。
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

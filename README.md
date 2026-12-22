@@ -55,9 +55,13 @@ pnpm tauri dev      # 启动开发环境
 pnpm tauri build    # 构建安装包
 ```
 
-## 权限说明
-- **macOS**：首次启动将引导授予「录屏与系统录音」权限后进入主程序。
-- **Windows / Linux**：开箱即用；游戏场景推荐使用无边框窗口模式（本软件零进程注入、不触发反作弊）。
+## 权限说明与 macOS 首次安装
+- **macOS 首次打开提示「已损坏」**：因开源免费版未购买苹果公证证书，拖入「应用程序」后在终端执行一行命令即可解除 Gatekeeper 拦截：
+  ```bash
+  xattr -cr /Applications/TransShotX.app
+  ```
+- **macOS 权限**：首次启动将引导授予「录屏与系统录音」权限后进入主程序。
+- **Windows / Linux**：开箱即用（Windows 安装包已内置纯离线 RapidOCR）；游戏场景推荐使用无边框窗口模式（本软件零进程注入、不触发反作弊）。
 
 ## License
 [MIT](./LICENSE)
