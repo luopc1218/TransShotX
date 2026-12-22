@@ -1,18 +1,20 @@
 import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ScanText, Copy, Check, X, WrapText } from "lucide-react";
+import { ScanText, Copy, Check, X, WrapText, Loader2 } from "lucide-react";
 import { detectOs, isCloseWindowShortcut } from "../utils/shortcuts";
 import { useI18n } from "../i18n";
 
 interface OcrPopupPayload {
   engine: string;
   text: string;
+  loading?: boolean;
 }
 
 export const OcrResultWindow: React.FC = () => {
   const { t } = useI18n();
-  const [engine, setEngine] = useState("本地 OCR");
+  const [engine, setEngine] = useState("OCR");
+  const [loading, setLoading] = useState(true);
   const [rawText, setRawText] = useState("");
   const [text, setText] = useState("");
   const [unwrapLines, setUnwrapLines] = useState(false);
@@ -25,12 +27,15 @@ export const OcrResultWindow: React.FC = () => {
     invoke<OcrPopupPayload | null>("get_ocr_result")
       .then((res) => {
         if (!res) return;
-        setEngine(res.engine || "本地 OCR");
+        setEngine(res.engine || "OCR");
+        setLoading(!!res.loading);
         setRawText(res.text || "");
         setText(res.text || "");
         setUnwrapLines(false);
         setSelectedText("");
-        setTimeout(() => textareaRef.current?.focus(), 40);
+        if (!res.loading) {
+          setTimeout(() => textareaRef.current?.focus(), 40);
+        }
       })
       .catch(() => {});
   };
@@ -132,7 +137,15 @@ export const OcrResultWindow: React.FC = () => {
 
       {/* Editable / Selectable OCR Text Body */}
       <div className="flex-1 p-3.5 min-h-0 flex flex-col">
-        {rawText.trim() ? (
+        {loading ? (
+          <div className="flex-1 rounded-xl bg-slate-50/80 dark:bg-slate-900/50 border border-slate-200/80 dark:border-slate-800/80 flex flex-col items-center justify-center gap-3 text-slate-500 dark:text-slate-400">
+            <Loader2 className="w-6 h-6 animate-spin text-blue-600 dark:text-cyan-400" />
+            <div className="text-xs font-medium">{t("ocrRecognizing")}</div>
+            <div className="text-[11px] text-slate-400 dark:text-slate-500 font-mono">
+              {engine}
+            </div>
+          </div>
+        ) : rawText.trim() ? (
           <textarea
             ref={textareaRef}
             value={text}
@@ -145,7 +158,7 @@ export const OcrResultWindow: React.FC = () => {
         ) : (
           <div className="flex-1 rounded-xl bg-white/70 dark:bg-slate-950/50 border border-dashed border-slate-300 dark:border-slate-700 flex flex-col items-center justify-center gap-2 text-slate-400 dark:text-slate-500">
             <ScanText className="w-7 h-7 opacity-60" />
-            <div className="text-xs">未在截图中检测到可识别文字</div>
+            <div className="text-xs">{t("noOcrTextFound")}</div>
           </div>
         )}
       </div>

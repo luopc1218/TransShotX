@@ -46,6 +46,7 @@ pub struct PreviewPayload {
 pub struct OcrPopupPayload {
     pub engine: String,
     pub text: String,
+    pub loading: bool,
 }
 
 pub struct AppState {
@@ -972,13 +973,34 @@ async fn complete_region_capture(
                 feedback::notify_clipboard_copied(&app, "截图已复制到剪贴板");
             }
             "ocr_copy" => {
-                let ocr_res = ocr::recognize_rgba_with_engine(&pinned.rgba, &cfg.ocr_engine);
+                let rgba = pinned.rgba.clone();
                 state.capture.remove_pinned(&pinned.id);
+                let engine_pref = cfg.ocr_engine.clone();
+                let init_label = match engine_pref.as_str() {
+                    "rapidocr" => "RapidOCR",
+                    "tesseract" => "Tesseract OCR",
+                    "apple_vision" => "Apple Vision OCR",
+                    "windows_winrt" => "Windows OCR",
+                    _ => "OCR",
+                };
                 *state.ocr_popup_payload.lock() = Some(OcrPopupPayload {
-                    engine: ocr_res.engine,
-                    text: ocr_res.full_text,
+                    engine: init_label.into(),
+                    text: String::new(),
+                    loading: true,
                 });
                 window::open_ocr_result_window(&app)?;
+
+                let app_ocr = app.clone();
+                std::thread::spawn(move || {
+                    let ocr_res = ocr::recognize_rgba_with_engine(&rgba, &engine_pref);
+                    let st = app_ocr.state::<AppState>();
+                    *st.ocr_popup_payload.lock() = Some(OcrPopupPayload {
+                        engine: ocr_res.engine,
+                        text: ocr_res.full_text,
+                        loading: false,
+                    });
+                    let _ = app_ocr.emit_to("ocr-result", "ocr-result-refresh", ());
+                });
             }
             "save_only" => {
                 let png_bytes = encode_fast_png(&pinned.rgba)?;
@@ -1051,12 +1073,27 @@ async fn extract_pinned_ocr(app: AppHandle, id: String) -> Result<String, String
             .get_pinned(&id)
             .ok_or_else(|| "Pinned image not found".to_string())?;
         let ocr_engine = state.config.lock().ocr_engine.clone();
+        let init_label = match ocr_engine.as_str() {
+            "rapidocr" => "RapidOCR",
+            "tesseract" => "Tesseract OCR",
+            "apple_vision" => "Apple Vision OCR",
+            "windows_winrt" => "Windows OCR",
+            _ => "OCR",
+        };
+        *state.ocr_popup_payload.lock() = Some(OcrPopupPayload {
+            engine: init_label.into(),
+            text: String::new(),
+            loading: true,
+        });
+        window::open_ocr_result_window(&app)?;
+
         let ocr_res = ocr::recognize_rgba_with_engine(&img.rgba, &ocr_engine);
         *state.ocr_popup_payload.lock() = Some(OcrPopupPayload {
             engine: ocr_res.engine,
             text: ocr_res.full_text.clone(),
+            loading: false,
         });
-        window::open_ocr_result_window(&app)?;
+        let _ = app.emit_to("ocr-result", "ocr-result-refresh", ());
         Ok(ocr_res.full_text)
     })
     .await
