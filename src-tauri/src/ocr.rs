@@ -53,6 +53,53 @@ pub struct RapidOcrInstallProgress {
     pub ok: bool,
 }
 
+fn bundled_rapidocr_exe() -> Option<PathBuf> {
+    let exe_names: &[&str] = if cfg!(target_os = "windows") {
+        &["RapidOCR-json.exe", "RapidOCR_json.exe"]
+    } else {
+        &["RapidOCR-json", "rapidocr-json"]
+    };
+
+    if let Ok(cur_exe) = std::env::current_exe() {
+        if let Some(exe_dir) = cur_exe.parent() {
+            for sub in ["resources/rapidocr", "rapidocr", "../Resources/resources/rapidocr"] {
+                for name in exe_names {
+                    let cand = exe_dir.join(sub).join(name);
+                    if cand.exists() {
+                        return Some(cand);
+                    }
+                }
+            }
+        }
+    }
+
+    let managed = managed_rapidocr_dir();
+    for name in exe_names {
+        let cand = managed.join(name);
+        if cand.exists() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+fn is_real_python(bin: &str) -> bool {
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(bin);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    // Checking --version filters out the fake Windows 11 Microsoft Store python.exe shim!
+    cmd.arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 fn managed_rapidocr_dir() -> PathBuf {
     crate::config::config_path()
         .parent()
@@ -266,9 +313,9 @@ pub fn install_rapidocr(app: &AppHandle) -> Result<(), String> {
 
     // Prefer uv if available (fast & can bootstrap Python on clean Windows PCs),
     // otherwise use system python3 / python -m venv.
-    let sys_py = if command_exists("python3") {
+    let sys_py = if is_real_python("python3") {
         Some("python3")
-    } else if command_exists("python") {
+    } else if is_real_python("python") {
         Some("python")
     } else {
         None
@@ -442,14 +489,15 @@ fn command_exists(bin: &str) -> bool {
 }
 
 fn has_rapidocr() -> bool {
-    resolve_rapidocr_python().is_some()
+    bundled_rapidocr_exe().is_some() || resolve_rapidocr_python().is_some()
 }
 
 /// Return the list of industry-standard OCR engines supported on the current OS, with live availability and pros/cons.
 pub fn list_available_engines() -> Vec<OcrEngineOption> {
     let tesseract_ok = command_exists("tesseract");
-    let rapidocr_ok = has_rapidocr();
-    let rapidocr_managed = managed_rapidocr_python().exists() && rapidocr_ok;
+    let rapidocr_bundled = bundled_rapidocr_exe().is_some();
+    let rapidocr_ok = rapidocr_bundled || resolve_rapidocr_python().is_some();
+    let rapidocr_managed = !rapidocr_bundled && managed_rapidocr_python().exists() && rapidocr_ok;
 
     #[cfg(target_os = "macos")]
     {
@@ -533,18 +581,24 @@ pub fn list_available_engines() -> Vec<OcrEngineOption> {
             },
             OcrEngineOption {
                 id: "rapidocr".into(),
-                name: "RapidOCR (PaddleOCR v4)".into(),
+                name: "RapidOCR (PaddleOCR)".into(),
                 available: rapidocr_ok,
                 recommended: true,
-                installable: true,
+                installable: !rapidocr_bundled,
                 managed_installed: rapidocr_managed,
-                note: if rapidocr_ok {
+                note: if rapidocr_bundled {
+                    "已内置离线高精度引擎（无需联网、无需 Python）".into()
+                } else if rapidocr_ok {
                     "已就绪（独立隔离环境，不影响系统）".into()
                 } else {
                     "Windows 强烈推荐：点击下方一键自动安装（免装 Python）".into()
                 },
                 pros: "Windows 离线 OCR 精度天花板，中英日混排、小字、暗色/游戏界面媲美 macOS".into(),
-                cons: "首次需一键下载离线引擎包（约 60~90 MB），识别耗时约 0.3~0.8 秒".into(),
+                cons: if rapidocr_bundled {
+                    "单次识别耗时约 0.2~0.5 秒（纯离线 CPU 推理）".into()
+                } else {
+                    "首次需一键下载离线引擎包（约 60~90 MB），识别耗时约 0.3~0.8 秒".into()
+                },
             },
             OcrEngineOption {
                 id: "windows_winrt".into(),
@@ -696,8 +750,114 @@ pub fn recognize_rgba_with_engine(rgba: &RgbaImage, engine_pref: &str) -> OcrRes
     }
 }
 
-/// Cross-platform RapidOCR (PaddleOCR v4 ONNX) runner via managed isolated venv or system Python
+/// Native C++ RapidOCR-json runner (<100ms init, 100% offline, zero Python!)
+fn recognize_rapidocr_json_exe(exe_path: &std::path::Path, rgba: &RgbaImage) -> Vec<OcrLine> {
+    use std::process::Command;
+
+    #[derive(Deserialize)]
+    struct RapidJsonItem {
+        text: String,
+        #[serde(rename = "box")]
+        poly: [[f64; 2]; 4],
+        #[serde(default)]
+        score: f64,
+    }
+    #[derive(Deserialize)]
+    struct RapidJsonResp {
+        code: i32,
+        #[serde(default)]
+        data: serde_json::Value,
+    }
+
+    let tmp_path = std::env::temp_dir().join(format!("transshotx_rjson_{}.png", uuid::Uuid::new_v4()));
+    let Ok(png_bytes) = crate::capture::encode_fast_png(rgba) else {
+        return Vec::new();
+    };
+    if std::fs::write(&tmp_path, &png_bytes).is_err() {
+        return Vec::new();
+    }
+    let w = rgba.width().max(1) as f64;
+    let h = rgba.height().max(1) as f64;
+
+    let mut cmd = Command::new(exe_path);
+    if let Some(dir) = exe_path.parent() {
+        cmd.current_dir(dir);
+        let models_dir = dir.join("models");
+        if models_dir.join("ch_PP-OCRv4_det_infer.onnx").exists() {
+            cmd.arg("--det=ch_PP-OCRv4_det_infer.onnx");
+        }
+        if models_dir.join("ch_PP-OCRv4_rec_infer.onnx").exists() {
+            cmd.arg("--rec=ch_PP-OCRv4_rec_infer.onnx");
+        }
+        if models_dir.join("dict_chinese.txt").exists() {
+            cmd.arg("--keys=dict_chinese.txt");
+        } else if models_dir.join("rec_chinese_common_keys_v1.txt").exists() {
+            cmd.arg("--keys=rec_chinese_common_keys_v1.txt");
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let output = cmd
+        .arg("--ensureAscii=0")
+        .arg("--padding=50")
+        .arg(format!("--image_path={}", tmp_path.to_string_lossy()))
+        .output();
+    let _ = std::fs::remove_file(&tmp_path);
+
+    let Ok(out) = output else {
+        return Vec::new();
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let Some(json_line) = stdout.lines().rev().find(|l| l.trim_start().starts_with('{')) else {
+        return Vec::new();
+    };
+    let Ok(resp) = serde_json::from_str::<RapidJsonResp>(json_line.trim()) else {
+        return Vec::new();
+    };
+    if resp.code != 100 {
+        return Vec::new();
+    }
+    let Ok(items) = serde_json::from_value::<Vec<RapidJsonItem>>(resp.data) else {
+        return Vec::new();
+    };
+
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let text = item.text.trim().to_string();
+            if text.is_empty() {
+                return None;
+            }
+            let min_x = item.poly.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+            let min_y = item.poly.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+            let max_x = item.poly.iter().map(|p| p[0]).fold(0.0f64, f64::max);
+            let max_y = item.poly.iter().map(|p| p[1]).fold(0.0f64, f64::max);
+            Some(OcrLine {
+                text,
+                x: (min_x / w).clamp(0.0, 1.0),
+                y: (min_y / h).clamp(0.0, 1.0),
+                w: ((max_x - min_x) / w).clamp(0.0, 1.0),
+                h: ((max_y - min_y) / h).clamp(0.0, 1.0),
+                confidence: item.score,
+            })
+        })
+        .collect()
+}
+
+/// Cross-platform RapidOCR (PaddleOCR ONNX) runner:
+/// Priority 1: Bundled native C++ RapidOCR-json.exe (Windows offline out-of-the-box!)
+/// Priority 2: Managed isolated venv or system Python `rapidocr_onnxruntime`
 fn recognize_rapidocr(rgba: &RgbaImage) -> Vec<OcrLine> {
+    if let Some(exe) = bundled_rapidocr_exe() {
+        let lines = recognize_rapidocr_json_exe(&exe, rgba);
+        if !lines.is_empty() {
+            return lines;
+        }
+    }
+
     use std::process::Command;
 
     let Some(py) = resolve_rapidocr_python() else {

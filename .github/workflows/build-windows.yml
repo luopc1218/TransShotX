@@ -34,6 +34,37 @@ jobs:
       - name: Install dependencies
         run: pnpm install --no-frozen-lockfile
 
+      - name: Bundle native offline RapidOCR-json for Windows
+        shell: pwsh
+        run: |
+          $url = "https://github.com/hiroi-sora/RapidOCR-json/releases/download/v0.2.0/RapidOCR-json_v0.2.0.7z"
+          Invoke-WebRequest -Uri $url -OutFile rapidocr.7z
+          7z x rapidocr.7z -o_rapidocr_tmp -y | Out-Null
+          $src = Get-ChildItem -Path _rapidocr_tmp -Directory | Select-Object -First 1
+          $dst = "src-tauri/resources/rapidocr"
+          New-Item -ItemType Directory -Force -Path "$dst/models" | Out-Null
+          Copy-Item "$($src.FullName)/*.exe" "$dst/" -Force
+          Copy-Item "$($src.FullName)/*.dll" "$dst/" -Force
+          # Keep default Chinese + English models (~15MB compressed) for offline high-accuracy OCR
+          $keep = @(
+            "ch_PP-OCRv3_det_infer.onnx",
+            "ch_PP-OCRv3_rec_infer.onnx",
+            "ch_PP-OCRv4_det_infer.onnx",
+            "ch_PP-OCRv4_rec_infer.onnx",
+            "ch_ppocr_mobile_v2.0_cls_infer.onnx",
+            "ppocr_keys_v1.txt",
+            "rec_chinese_common_keys_v1.txt",
+            "dict_chinese.txt",
+            "config_chinese.txt"
+          )
+          foreach ($f in $keep) {
+            $p = Join-Path "$($src.FullName)/models" $f
+            if (Test-Path $p) { Copy-Item $p "$dst/models/" -Force }
+          }
+          Remove-Item rapidocr.7z -Force
+          Remove-Item _rapidocr_tmp -Recurse -Force
+          Get-ChildItem -Recurse $dst
+
       - name: Build Windows x64 Tauri Installer
         run: pnpm tauri build --target x86_64-pc-windows-msvc
 
