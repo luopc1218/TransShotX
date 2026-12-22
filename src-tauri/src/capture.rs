@@ -296,7 +296,10 @@ impl CaptureStore {
                 let raw_w = m.width().unwrap_or(0) as f64;
                 let raw_h = m.height().unwrap_or(0) as f64;
                 #[cfg(target_os = "macos")]
-                let (lx, ly, lw, lh) = (raw_x, raw_y, raw_w, raw_h);
+                let (lx, ly, lw, lh) = {
+                    let _ = sf;
+                    (raw_x, raw_y, raw_w, raw_h)
+                };
                 #[cfg(not(target_os = "macos"))]
                 let (lx, ly, lw, lh) = (raw_x / sf, raw_y / sf, raw_w / sf, raw_h / sf);
 
