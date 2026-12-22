@@ -18,13 +18,14 @@ import {
   ChevronRight,
   ChevronLeft,
   Keyboard,
+  X,
 } from "lucide-react";
 import type { AppConfig, ThemeMode, UiLanguage } from "../types";
 import type { PermissionStatus } from "./PermissionGate";
 import { useI18n, UI_LANGUAGE_OPTIONS } from "../i18n";
 import { CustomSelect } from "./CustomSelect";
 import { applyDomTheme } from "../hooks/useTheme";
-import { detectOs, formatShortcut } from "../utils/shortcuts";
+import { detectOs, formatShortcut, keyboardEventToShortcut } from "../utils/shortcuts";
 
 interface Props {
   initialConfig: AppConfig;
@@ -54,6 +55,10 @@ export const OnboardingWizard: React.FC<Props> = ({
     initialConfig.clipboard_notify ?? true
   );
   const [uiLang, setUiLang] = useState<UiLanguage>(initialConfig.ui_language || "system");
+  const [regionShortcut, setRegionShortcut] = useState<string>(
+    initialConfig.shortcuts.region_capture || ""
+  );
+  const [recordingShortcut, setRecordingShortcut] = useState(false);
   const [finishing, setFinishing] = useState(false);
 
   useEffect(() => {
@@ -61,6 +66,30 @@ export const OnboardingWizard: React.FC<Props> = ({
       .then(setAutostart)
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!recordingShortcut) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        setRecordingShortcut(false);
+        return;
+      }
+      if (e.key === "Backspace" || e.key === "Delete") {
+        setRegionShortcut("");
+        setRecordingShortcut(false);
+        return;
+      }
+      const combo = keyboardEventToShortcut(e, os);
+      if (combo) {
+        setRegionShortcut(combo);
+        setRecordingShortcut(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [recordingShortcut, os]);
 
   const handleLanguageChange = (val: string) => {
     const nextLang = val as UiLanguage;
@@ -87,6 +116,10 @@ export const OnboardingWizard: React.FC<Props> = ({
         theme,
         clipboard_notify: clipFeedback,
         clipboard_sound_enabled: clipFeedback,
+        shortcuts: {
+          ...initialConfig.shortcuts,
+          region_capture: regionShortcut,
+        },
         onboarding_completed: true,
       };
       await invoke("update_config", { config: nextConfig });
@@ -448,15 +481,44 @@ export const OnboardingWizard: React.FC<Props> = ({
                 )}
               </div>
 
-              {/* Quick Shortcut Preview */}
+              {/* Interactive Region Capture Shortcut Recorder */}
               <div className="rounded-2xl bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800/80 p-3.5 flex items-center justify-between gap-4">
                 <div className="flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-300">
-                  <Keyboard className="w-4 h-4 text-blue-600 dark:text-cyan-400" />
+                  <Keyboard className="w-4 h-4 text-blue-600 dark:text-cyan-400 shrink-0" />
                   <span>{t("obShortcutTip")}</span>
                 </div>
-                <kbd className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-xs font-semibold text-slate-800 dark:text-slate-100 shadow-2xs">
-                  {formatShortcut(initialConfig.shortcuts.region_capture, os)}
-                </kbd>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setRecordingShortcut((v) => !v)}
+                    className={`min-w-[168px] px-3 py-1.5 rounded-xl border text-xs font-mono flex items-center justify-between gap-2 transition cursor-pointer ${
+                      recordingShortcut
+                        ? "bg-blue-50 dark:bg-cyan-500/15 border-blue-500 dark:border-cyan-400 text-blue-700 dark:text-cyan-200 ring-2 ring-blue-500/20"
+                        : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 hover:border-blue-400 dark:hover:border-cyan-500/60 text-slate-800 dark:text-slate-100"
+                    }`}
+                  >
+                    <span className={regionShortcut || recordingShortcut ? "font-semibold" : "text-slate-400"}>
+                      {recordingShortcut
+                        ? t("scPressKeys")
+                        : regionShortcut
+                          ? formatShortcut(regionShortcut, os)
+                          : t("scUnbound")}
+                    </span>
+                    <span className="text-[10px] font-sans text-slate-400">
+                      {recordingShortcut ? "Esc" : t("scClickRecord")}
+                    </span>
+                  </button>
+                  {regionShortcut && !recordingShortcut && (
+                    <button
+                      type="button"
+                      onClick={() => setRegionShortcut("")}
+                      title={t("scClear")}
+                      className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           )}
