@@ -22,6 +22,7 @@ import {
   type StreamErrorEvent,
 } from "../types";
 import { SimpleMarkdown } from "../components/SimpleMarkdown";
+import { CustomSelect } from "../components/CustomSelect";
 import { detectOs, isCloseWindowShortcut } from "../utils/shortcuts";
 import { SmoothTextBuffer } from "../utils/smoothStream";
 
@@ -295,29 +296,26 @@ export const QuickTranslateWindow: React.FC = () => {
 
         <div className="flex items-center gap-1.5">
           {chatProfiles.length > 0 && (
-            <select
+            <CustomSelect
+              size="sm"
+              menuAlign="right"
+              className="w-[140px]"
               value={profileId}
-              onChange={(e) => setProfileId(e.target.value)}
-              className="bg-white dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700/80 rounded-lg px-2 py-1 text-[11px] text-slate-800 dark:text-slate-200 max-w-[140px] truncate outline-none"
-            >
-              {chatProfiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name || p.model || "未命名模型"}
-                </option>
-              ))}
-            </select>
+              options={chatProfiles.map((p) => ({
+                value: p.id,
+                label: p.name || p.model || "未命名模型",
+              }))}
+              onChange={setProfileId}
+            />
           )}
-          <select
+          <CustomSelect
+            size="sm"
+            menuAlign="right"
+            className="w-[92px]"
             value={targetLang}
-            onChange={(e) => setTargetLang(e.target.value)}
-            className="bg-white dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700/80 rounded-lg px-2 py-1 text-[11px] text-slate-800 dark:text-slate-200 outline-none"
-          >
-            {TARGET_LANGUAGES.map((l) => (
-              <option key={l} value={l}>
-                {l}
-              </option>
-            ))}
-          </select>
+            options={TARGET_LANGUAGES.map((l) => ({ value: l, label: l }))}
+            onChange={setTargetLang}
+          />
           <button
             title="读取剪贴板"
             onClick={handlePasteClipboard}

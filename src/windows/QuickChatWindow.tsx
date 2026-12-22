@@ -21,6 +21,7 @@ import {
   type StreamErrorEvent,
 } from "../types";
 import { SimpleMarkdown } from "../components/SimpleMarkdown";
+import { CustomSelect } from "../components/CustomSelect";
 import { detectOs, isCloseWindowShortcut } from "../utils/shortcuts";
 import { SmoothTextBuffer } from "../utils/smoothStream";
 
@@ -215,31 +216,33 @@ export const QuickChatWindow: React.FC = () => {
 
         <div className="flex items-center gap-1.5">
           {chatProfiles.length > 0 && (
-            <select
+            <CustomSelect
+              size="sm"
+              menuAlign="right"
+              className="w-[140px]"
               value={profileId}
-              onChange={(e) => setProfileId(e.target.value)}
-              className="bg-white dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700/80 rounded-lg px-2 py-1 text-[11px] text-slate-800 dark:text-slate-200 max-w-[140px] truncate outline-none"
-            >
-              {chatProfiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name || p.model || "未命名模型"}
-                </option>
-              ))}
-            </select>
+              options={chatProfiles.map((p) => ({
+                value: p.id,
+                label: p.name || p.model || "未命名模型",
+              }))}
+              onChange={setProfileId}
+            />
           )}
           {config && config.presets.length > 0 && (
-            <select
+            <CustomSelect
+              size="sm"
+              menuAlign="right"
+              className="w-[110px]"
               value={presetId}
-              onChange={(e) => setPresetId(e.target.value)}
-              className="bg-white dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700/80 rounded-lg px-2 py-1 text-[11px] text-slate-800 dark:text-slate-200 max-w-[110px] truncate outline-none"
-            >
-              <option value="">默认助手</option>
-              {config.presets.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name || "未命名场景"}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: "", label: "默认助手" },
+                ...config.presets.map((p) => ({
+                  value: p.id,
+                  label: p.name || "未命名场景",
+                })),
+              ]}
+              onChange={setPresetId}
+            />
           )}
           <button
             title="清空对话"

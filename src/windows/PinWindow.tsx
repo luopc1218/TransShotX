@@ -37,6 +37,7 @@ import {
   type StreamErrorEvent,
 } from "../types";
 import { SimpleMarkdown } from "../components/SimpleMarkdown";
+import { CustomSelect } from "../components/CustomSelect";
 import { SmoothTextBuffer } from "../utils/smoothStream";
 import {
   renderInplaceTranslatedImage,
@@ -854,20 +855,21 @@ export const PinWindow: React.FC<Props> = ({ imageId, autoTranslate }) => {
             {/* Compact Model (strictly filtered by mode capability) + Language Bar */}
             <div className="px-3.5 py-2.5 border-b border-slate-200/80 dark:border-slate-800/80 flex items-center gap-2 shrink-0 bg-white/60 dark:bg-slate-950/40">
               {currentTabProfiles.length > 0 ? (
-                <select
+                <CustomSelect
+                  size="sm"
+                  accent={isPixelTab ? "violet" : "blue"}
+                  className="flex-1 min-w-0"
                   value={isPixelTab ? imageProfileId : textProfileId}
-                  onChange={(e) => {
-                    if (isPixelTab) setImageProfileId(e.target.value);
-                    else setTextProfileId(e.target.value);
+                  options={currentTabProfiles.map((p) => ({
+                    value: p.id,
+                    label: p.name || p.model || "未命名模型",
+                    sublabel: p.name && p.model ? p.model : undefined,
+                  }))}
+                  onChange={(val) => {
+                    if (isPixelTab) setImageProfileId(val);
+                    else setTextProfileId(val);
                   }}
-                  className="flex-1 min-w-0 bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-800 dark:text-slate-200 truncate outline-none focus:border-blue-500 dark:focus:border-cyan-500"
-                >
-                  {currentTabProfiles.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name || p.model || "未命名模型"}
-                    </option>
-                  ))}
-                </select>
+                />
               ) : (
                 <button
                   onClick={() => invoke("open_settings", { tab: "models" })}
@@ -877,17 +879,14 @@ export const PinWindow: React.FC<Props> = ({ imageId, autoTranslate }) => {
                 </button>
               )}
 
-              <select
+              <CustomSelect
+                size="sm"
+                menuAlign="right"
+                className="w-[96px] shrink-0"
                 value={targetLang}
-                onChange={(e) => setTargetLang(e.target.value)}
-                className="bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-800 dark:text-slate-200 outline-none focus:border-blue-500 dark:focus:border-cyan-500 shrink-0"
-              >
-                {TARGET_LANGUAGES.map((l) => (
-                  <option key={l} value={l}>
-                    {l}
-                  </option>
-                ))}
-              </select>
+                options={TARGET_LANGUAGES.map((l) => ({ value: l, label: l }))}
+                onChange={setTargetLang}
+              />
             </div>
 
             {/* TAB 1 (UNIFIED PRIMARY): LOCAL OCR + PURE-TEXT AI IN-PLACE TRANSLATE + TEXT + Q&A */}
@@ -896,18 +895,19 @@ export const PinWindow: React.FC<Props> = ({ imageId, autoTranslate }) => {
                 {((config && config.presets.length > 0) || hasAnyTranslation) && (
                   <div className="px-3.5 py-2 border-b border-slate-200/70 dark:border-slate-800/70 flex items-center justify-between gap-2 shrink-0">
                     {config && config.presets.length > 0 ? (
-                      <select
+                      <CustomSelect
+                        size="sm"
+                        className="w-[150px]"
                         value={presetId}
-                        onChange={(e) => setPresetId(e.target.value)}
-                        className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-[11px] text-slate-700 dark:text-slate-200 max-w-[160px] truncate outline-none"
-                      >
-                        <option value="">默认通用</option>
-                        {config.presets.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name || "未命名场景"}
-                          </option>
-                        ))}
-                      </select>
+                        options={[
+                          { value: "", label: "默认通用" },
+                          ...config.presets.map((p) => ({
+                            value: p.id,
+                            label: p.name || "未命名场景",
+                          })),
+                        ]}
+                        onChange={setPresetId}
+                      />
                     ) : (
                       <span className="text-[11px] text-slate-500 dark:text-slate-400">
                         {latestInplaceItem?.blocks

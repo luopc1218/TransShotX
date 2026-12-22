@@ -56,6 +56,7 @@ import {
 } from "../utils/shortcuts";
 
 import type { PermissionStatus } from "../components/PermissionGate";
+import { CustomSelect } from "../components/CustomSelect";
 
 type TabKey = "general" | "models" | "shortcuts" | "presets";
 
@@ -962,42 +963,40 @@ export const SettingsWindow: React.FC = () => {
                       <label className="block text-slate-500 dark:text-slate-400">
                         默认对话 / 翻译模型
                       </label>
-                      <select
+                      <CustomSelect
                         value={activeProfile?.id || ""}
-                        onChange={(e) =>
-                          persistConfig({ ...config, active_profile_id: e.target.value })
+                        placeholder="暂无可用对话模型"
+                        accent="blue"
+                        options={chatProfiles.map((p) => ({
+                          value: p.id,
+                          label: p.name || p.model || "未命名模型",
+                          sublabel: p.name && p.model ? p.model : undefined,
+                        }))}
+                        onChange={(val) =>
+                          persistConfig({ ...config, active_profile_id: val })
                         }
-                        className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus:border-blue-500 dark:focus:border-cyan-500 rounded-xl px-3 py-2 text-xs text-slate-800 dark:text-slate-200 outline-none"
-                      >
-                        {chatProfiles.length === 0 ? (
-                          <option value="">暂无可用对话模型</option>
-                        ) : (
-                          chatProfiles.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.name || p.model || "未命名模型"}
-                            </option>
-                          ))
-                        )}
-                      </select>
+                      />
                     </div>
                     <div className="space-y-1.5">
                       <label className="block text-slate-500 dark:text-slate-400">
                         默认修图 / 生图模型（可选）
                       </label>
-                      <select
+                      <CustomSelect
                         value={config.active_image_profile_id || ""}
-                        onChange={(e) =>
-                          persistConfig({ ...config, active_image_profile_id: e.target.value })
+                        placeholder="暂不指定"
+                        accent="violet"
+                        options={[
+                          { value: "", label: "暂不指定" },
+                          ...imageProfiles.map((p) => ({
+                            value: p.id,
+                            label: p.name || p.model || "未命名模型",
+                            sublabel: p.name && p.model ? p.model : undefined,
+                          })),
+                        ]}
+                        onChange={(val) =>
+                          persistConfig({ ...config, active_image_profile_id: val })
                         }
-                        className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus:border-violet-500 dark:focus:border-violet-400 rounded-xl px-3 py-2 text-xs text-slate-800 dark:text-slate-200 outline-none"
-                      >
-                        <option value="">暂不指定</option>
-                        {imageProfiles.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name || p.model || "未命名模型"}
-                          </option>
-                        ))}
-                      </select>
+                      />
                     </div>
                   </div>
                 </div>
