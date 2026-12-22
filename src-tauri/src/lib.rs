@@ -17,7 +17,10 @@ use capture::{
     CaptureStore, CapturedMonitor, GlobalRect, OverlayMonitorInfo, PinnedImagePayload,
     encode_fast_png, encode_jpeg_base64,
 };
-use config::{AiProfile, AppConfig, ClipboardPolicy, ShortcutsConfig, ThemeMode, load_config, save_config};
+use config::{
+    AiProfile, AppConfig, ClipboardPolicy, ShortcutsConfig, ThemeMode, load_config,
+    resolved_save_dir, save_config,
+};
 use permissions::PermissionStatus;
 use parking_lot::Mutex;
 use std::fs;
@@ -458,12 +461,7 @@ fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> 
     Ok(al.is_enabled().unwrap_or(enabled))
 }
 
-#[tauri::command]
-fn open_config_dir() -> Result<(), String> {
-    let path = config::config_path();
-    let dir = path
-        .parent()
-        .ok_or_else(|| "无法定位配置目录".to_string())?;
+fn open_folder_in_os(dir: &std::path::Path) -> Result<(), String> {
     let _ = fs::create_dir_all(dir);
     #[cfg(target_os = "macos")]
     {
@@ -487,6 +485,65 @@ fn open_config_dir() -> Result<(), String> {
             .map_err(|e| format!("打开目录失败: {e}"))?;
     }
     Ok(())
+}
+
+#[tauri::command]
+fn open_config_dir() -> Result<(), String> {
+    let path = config::config_path();
+    let dir = path
+        .parent()
+        .ok_or_else(|| "无法定位配置目录".to_string())?;
+    open_folder_in_os(dir)
+}
+
+#[tauri::command]
+fn open_save_dir(state: State<AppState>) -> Result<(), String> {
+    let cfg = state.config.lock().clone();
+    let dir = resolved_save_dir(&cfg);
+    open_folder_in_os(&dir)
+}
+
+#[tauri::command]
+async fn pick_save_dir(app: AppHandle) -> Result<Option<String>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog().file().pick_folder(move |folder| {
+        let path_str = folder
+            .and_then(|f| f.as_path().map(|p| p.to_string_lossy().into_owned()));
+        let _ = tx.send(path_str);
+    });
+    rx.await.map_err(|e| format!("选择目录失败: {e}"))
+}
+
+fn instant_save_png(app: &AppHandle, png_bytes: &[u8], suffix: &str) -> Result<String, String> {
+    let cfg = app.state::<AppState>().config.lock().clone();
+    let dir = resolved_save_dir(&cfg);
+    fs::create_dir_all(&dir).map_err(|e| format!("无法创建保存目录: {e}"))?;
+
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_millis())
+        .unwrap_or(0);
+    let filename = if suffix.is_empty() {
+        format!("TransShotX_{secs}_{ms:03}.png")
+    } else {
+        format!("TransShotX_{suffix}_{secs}_{ms:03}.png")
+    };
+    let full_path = dir.join(&filename);
+    fs::write(&full_path, png_bytes).map_err(|e| format!("保存图片失败: {e}"))?;
+
+    let dir_label = if cfg.save_dir.trim().is_empty() {
+        "桌面".to_string()
+    } else {
+        dir.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "指定目录".to_string())
+    };
+    feedback::notify_clipboard_copied(app, &format!("已保存到{dir_label}"));
+    Ok(full_path.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -769,21 +826,8 @@ async fn complete_region_capture(
             }
             "save_only" => {
                 let png_bytes = encode_fast_png(&pinned.rgba)?;
-                let id = pinned.id.clone();
-                let app_clone = app.clone();
-                app.dialog()
-                    .file()
-                    .set_file_name("TransShotX.png")
-                    .add_filter("PNG Image", &["png"])
-                    .save_file(move |file_path| {
-                        if let Some(path) = file_path {
-                            if let Some(p) = path.as_path() {
-                                let _ = fs::write(p, &png_bytes);
-                            }
-                        }
-                        let st = app_clone.state::<AppState>();
-                        st.capture.remove_pinned(&id);
-                    });
+                state.capture.remove_pinned(&pinned.id);
+                instant_save_png(&app, &png_bytes, "")?;
             }
             "pin_only" => {
                 window::open_sticky_pin_window(&app, &pinned.id, gx, gy, gw, gh)?;
@@ -884,7 +928,7 @@ async fn copy_pinned_image(app: AppHandle, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn save_pinned_image(app: AppHandle, id: String) -> Result<(), String> {
+async fn save_pinned_image(app: AppHandle, id: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let img = state
@@ -892,18 +936,7 @@ async fn save_pinned_image(app: AppHandle, id: String) -> Result<(), String> {
             .get_pinned(&id)
             .ok_or_else(|| "Pinned image not found".to_string())?;
         let png_bytes = encode_fast_png(&img.rgba)?;
-        app.dialog()
-            .file()
-            .set_file_name("TransShotX.png")
-            .add_filter("PNG Image", &["png"])
-            .save_file(move |file_path| {
-                if let Some(path) = file_path {
-                    if let Some(p) = path.as_path() {
-                        let _ = fs::write(p, &png_bytes);
-                    }
-                }
-            });
-        Ok(())
+        instant_save_png(&app, &png_bytes, "")
     })
     .await
     .map_err(|e| format!("Task join error: {e}"))?
@@ -957,7 +990,7 @@ async fn copy_base64_image(app: AppHandle, data_url: String) -> Result<(), Strin
 }
 
 #[tauri::command]
-async fn save_base64_image(app: AppHandle, data_url: String) -> Result<(), String> {
+async fn save_base64_image(app: AppHandle, data_url: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let raw_b64 = data_url
             .split_once(',')
@@ -966,18 +999,7 @@ async fn save_base64_image(app: AppHandle, data_url: String) -> Result<(), Strin
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(raw_b64)
             .map_err(|e| format!("Invalid base64 image: {e}"))?;
-        app.dialog()
-            .file()
-            .set_file_name("TransShotX-edited.png")
-            .add_filter("PNG Image", &["png"])
-            .save_file(move |file_path| {
-                if let Some(path) = file_path {
-                    if let Some(p) = path.as_path() {
-                        let _ = fs::write(p, &bytes);
-                    }
-                }
-            });
-        Ok(())
+        instant_save_png(&app, &bytes, "edited")
     })
     .await
     .map_err(|e| format!("Task join error: {e}"))?
@@ -1353,6 +1375,8 @@ pub fn run() {
             get_autostart_enabled,
             set_autostart_enabled,
             open_config_dir,
+            open_save_dir,
+            pick_save_dir,
             check_for_updates,
             check_system_permissions,
             request_system_permission,

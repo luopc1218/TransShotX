@@ -807,6 +807,45 @@ export const SettingsWindow: React.FC = () => {
                 )}
               </div>
 
+              {/* Default Screenshot Save Directory */}
+              <div className="rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-4 flex items-center justify-between gap-4 shadow-xs">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="p-2 rounded-xl bg-sky-50 dark:bg-sky-500/15 text-sky-600 dark:text-sky-400 shrink-0">
+                    <FolderOpen className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                      截图默认保存目录
+                    </div>
+                    <div
+                      title={config.save_dir || "桌面 (Desktop)"}
+                      className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate font-mono"
+                    >
+                      {config.save_dir?.trim() ? config.save_dir : "默认（桌面）"}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    onClick={async () => {
+                      const picked = await invoke<string | null>("pick_save_dir");
+                      if (picked) {
+                        persistConfig({ ...config, save_dir: picked });
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    更改目录
+                  </button>
+                  <button
+                    onClick={() => invoke("open_save_dir")}
+                    className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    打开
+                  </button>
+                </div>
+              </div>
+
               {/* Config Directory */}
               <div className="rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-4 flex items-center justify-between gap-4 shadow-xs">
                 <div className="flex items-center gap-3">

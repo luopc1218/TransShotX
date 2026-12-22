@@ -165,6 +165,8 @@ pub struct AppConfig {
     pub clipboard_sound_enabled: bool,
     #[serde(default = "default_sound_name")]
     pub clipboard_sound_name: String,
+    #[serde(default)]
+    pub save_dir: String,
     pub active_profile_id: String,
     #[serde(default)]
     pub active_image_profile_id: String,
@@ -189,6 +191,7 @@ impl Default for AppConfig {
             clipboard_notify: true,
             clipboard_sound_enabled: true,
             clipboard_sound_name: default_sound_name(),
+            save_dir: String::new(),
             active_profile_id: String::new(),
             active_image_profile_id: String::new(),
             profiles: Vec::new(),
@@ -209,6 +212,17 @@ impl Default for AppConfig {
 pub fn config_path() -> PathBuf {
     let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
     base.join("TransShotX").join("config.json")
+}
+
+pub fn resolved_save_dir(cfg: &AppConfig) -> PathBuf {
+    let custom = cfg.save_dir.trim();
+    if !custom.is_empty() {
+        return PathBuf::from(custom);
+    }
+    dirs::desktop_dir()
+        .or_else(dirs::picture_dir)
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 pub fn load_config() -> AppConfig {
