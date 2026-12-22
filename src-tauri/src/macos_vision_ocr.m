@@ -185,3 +185,67 @@ int64_t transshotx_macos_last_scroll_ms(void) {
     int64_t diff = transshotx_now_ms_monotonic() - last;
     return diff >= 0 ? diff : 0;
 }
+
+/// Industry-standard macOS window enumeration (CleanShot X / Shottr / Snipaste):
+/// Direct CGWindowListCopyWindowInfo in front-to-back Z-order (~1ms), including
+/// frameless / Electron / Chrome / WeChat / game windows with empty kCGWindowName.
+char* transshotx_macos_list_visible_windows_json(void) {
+    @autoreleasepool {
+        CGWindowListOption opts = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
+        CFArrayRef rawList = CGWindowListCopyWindowInfo(opts, kCGNullWindowID);
+        if (!rawList) return strdup("[]");
+
+        NSArray* list = (__bridge_transfer NSArray*)rawList;
+        pid_t selfPid = getpid();
+        NSMutableArray* results = [NSMutableArray arrayWithCapacity:list.count];
+
+        for (NSDictionary* info in list) {
+            NSNumber* pidNum = info[(id)kCGWindowOwnerPID];
+            if (pidNum && pidNum.intValue == selfPid) continue;
+
+            NSNumber* layerNum = info[(id)kCGWindowLayer];
+            int layer = layerNum ? layerNum.intValue : 0;
+            // Include standard app windows (0) and floating utility/PiP windows (3)
+            if (layer != 0 && layer != 3) continue;
+
+            NSNumber* alphaNum = info[(id)kCGWindowAlpha];
+            if (alphaNum && alphaNum.doubleValue <= 0.01) continue;
+
+            NSString* owner = info[(id)kCGWindowOwnerName] ?: @"";
+            if ([owner isEqualToString:@"Window Server"] ||
+                [owner isEqualToString:@"Dock"] ||
+                [owner isEqualToString:@"Wallpaper"] ||
+                [owner isEqualToString:@"Control Center"] ||
+                [owner isEqualToString:@"Notification Center"] ||
+                [owner isEqualToString:@"Spotlight"] ||
+                [owner isEqualToString:@"WindowManager"]) {
+                continue;
+            }
+
+            NSDictionary* boundsDict = info[(id)kCGWindowBounds];
+            if (!boundsDict) continue;
+            CGRect rect = CGRectZero;
+            if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &rect)) {
+                continue;
+            }
+            if (rect.size.width < 40.0 || rect.size.height < 40.0) continue;
+
+            NSString* title = info[(id)kCGWindowName] ?: @"";
+            [results addObject:@{
+                @"x": @(rect.origin.x),
+                @"y": @(rect.origin.y),
+                @"w": @(rect.size.width),
+                @"h": @(rect.size.height),
+                @"title": title,
+                @"app_name": owner,
+            }];
+        }
+
+        NSError* jsonErr = nil;
+        NSData* data = [NSJSONSerialization dataWithJSONObject:results options:0 error:&jsonErr];
+        if (jsonErr || !data) return strdup("[]");
+        NSString* str = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        const char* utf8 = [str UTF8String];
+        return utf8 ? strdup(utf8) : strdup("[]");
+    }
+}

@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Cursor;
 use uuid::Uuid;
-use xcap::{Monitor, Window as XcapWindow};
+use xcap::Monitor;
+#[cfg(not(target_os = "macos"))]
+use xcap::Window as XcapWindow;
 
 #[derive(Debug, Clone)]
 pub struct CapturedMonitor {
@@ -584,43 +586,55 @@ impl CaptureStore {
 
     /// Enumerate visible on-screen windows in front-to-back Z-order (native CGWindowList / EnumWindows)
     pub fn snapshot_visible_windows(&self, monitors: &[CapturedMonitor]) -> Vec<WindowRectInfo> {
-        let mut out = Vec::new();
-        let Ok(wins) = XcapWindow::all() else {
+        #[cfg(target_os = "macos")]
+        {
+            use std::ffi::{c_char, CStr};
+            extern "C" {
+                fn transshotx_macos_list_visible_windows_json() -> *mut c_char;
+                fn transshotx_free_cstring(ptr: *mut c_char);
+            }
+            let _ = monitors;
+            let out: Vec<WindowRectInfo> = unsafe {
+                let ptr = transshotx_macos_list_visible_windows_json();
+                if ptr.is_null() {
+                    Vec::new()
+                } else {
+                    let s = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+                    transshotx_free_cstring(ptr);
+                    serde_json::from_str::<Vec<WindowRectInfo>>(&s).unwrap_or_default()
+                }
+            };
+            *self.visible_windows.lock() = out.clone();
             return out;
-        };
+        }
 
-        for w in wins {
-            if w.is_minimized().unwrap_or(false) {
-                continue;
-            }
-            let title = w.title().unwrap_or_default();
-            let app_name = w.app_name().unwrap_or_default();
+        #[cfg(not(target_os = "macos"))]
+        {
+            let mut out = Vec::new();
+            let Ok(wins) = XcapWindow::all() else {
+                return out;
+            };
 
-            // Skip our own overlay windows and OS desktop/dock/wallpaper chrome
-            if title == "TransShotX Capture"
-                || app_name == "Window Server"
-                || app_name == "Dock"
-                || app_name == "Wallpaper"
-                || app_name == "Control Center"
-                || app_name == "Notification Center"
-            {
-                continue;
-            }
+            for w in wins {
+                if w.is_minimized().unwrap_or(false) {
+                    continue;
+                }
+                let title = w.title().unwrap_or_default();
+                let app_name = w.app_name().unwrap_or_default();
 
-            let raw_x = w.x().unwrap_or(0) as f64;
-            let raw_y = w.y().unwrap_or(0) as f64;
-            let raw_w = w.width().unwrap_or(0) as f64;
-            let raw_h = w.height().unwrap_or(0) as f64;
+                if title == "TransShotX Capture" || title == "TransShotX Scroll Capture" {
+                    continue;
+                }
 
-            if raw_w < 40.0 || raw_h < 40.0 {
-                continue;
-            }
+                let raw_x = w.x().unwrap_or(0) as f64;
+                let raw_y = w.y().unwrap_or(0) as f64;
+                let raw_w = w.width().unwrap_or(0) as f64;
+                let raw_h = w.height().unwrap_or(0) as f64;
 
-            #[cfg(target_os = "macos")]
-            let (lx, ly, lw, lh) = (raw_x, raw_y, raw_w, raw_h);
+                if raw_w < 40.0 || raw_h < 40.0 {
+                    continue;
+                }
 
-            #[cfg(not(target_os = "macos"))]
-            let (lx, ly, lw, lh) = {
                 // Convert physical window bounds to logical desktop coordinates using the containing monitor's DPI
                 let cx = raw_x + raw_w / 2.0;
                 let cy = raw_y + raw_h / 2.0;
@@ -634,22 +648,21 @@ impl CaptureStore {
                     })
                     .map(|m| m.scale_factor)
                     .unwrap_or(1.0);
-                (raw_x / sf, raw_y / sf, raw_w / sf, raw_h / sf)
-            };
+                let (lx, ly, lw, lh) = (raw_x / sf, raw_y / sf, raw_w / sf, raw_h / sf);
 
-            let _ = monitors;
-            out.push(WindowRectInfo {
-                x: lx,
-                y: ly,
-                w: lw,
-                h: lh,
-                title,
-                app_name,
-            });
+                out.push(WindowRectInfo {
+                    x: lx,
+                    y: ly,
+                    w: lw,
+                    h: lh,
+                    title,
+                    app_name,
+                });
+            }
+
+            *self.visible_windows.lock() = out.clone();
+            out
         }
-
-        *self.visible_windows.lock() = out.clone();
-        out
     }
 
     pub fn clear_captured_screens(&self) {

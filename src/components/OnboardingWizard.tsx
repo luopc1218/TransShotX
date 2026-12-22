@@ -101,60 +101,60 @@ export const OnboardingWizard: React.FC<Props> = ({
   const steps = [t("obStepOverview"), t("obStepPrefs"), t("obStepPerm")];
 
   return (
-    <div className="w-screen h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex items-center justify-center p-6 select-none overflow-hidden">
-      <div className="w-full max-w-2xl rounded-3xl bg-white dark:bg-slate-900/92 border border-slate-200/90 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col">
-        {/* Top Bar: Stepper + Language Picker */}
-        <div className="px-7 pt-5 pb-4 border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2">
-            {steps.map((label, idx) => {
-              const active = step === idx;
-              const done = step > idx;
-              return (
-                <React.Fragment key={label}>
-                  <button
-                    type="button"
-                    onClick={() => setStep(idx as 0 | 1 | 2)}
-                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium transition cursor-pointer ${
+    <div className="w-screen h-screen bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col select-none overflow-hidden">
+      {/* Top Bar: Stepper + Language Picker */}
+      <div className="h-14 px-8 border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-4 shrink-0">
+        <div className="flex items-center gap-2">
+          {steps.map((label, idx) => {
+            const active = step === idx;
+            const done = step > idx;
+            return (
+              <React.Fragment key={label}>
+                <button
+                  type="button"
+                  onClick={() => setStep(idx as 0 | 1 | 2)}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium transition cursor-pointer ${
+                    active
+                      ? "bg-blue-50 dark:bg-cyan-500/15 text-blue-600 dark:text-cyan-300"
+                      : done
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : "text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-300"
+                  }`}
+                >
+                  <span
+                    className={`w-4 h-4 rounded-full text-[10px] flex items-center justify-center font-bold ${
                       active
-                        ? "bg-blue-50 dark:bg-cyan-500/15 text-blue-600 dark:text-cyan-300"
+                        ? "bg-blue-600 dark:bg-cyan-500 text-white"
                         : done
-                          ? "text-emerald-600 dark:text-emerald-400"
-                          : "text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-300"
+                          ? "bg-emerald-500 text-white"
+                          : "bg-slate-200 dark:bg-slate-800 text-slate-500"
                     }`}
                   >
-                    <span
-                      className={`w-4 h-4 rounded-full text-[10px] flex items-center justify-center font-bold ${
-                        active
-                          ? "bg-blue-600 dark:bg-cyan-500 text-white"
-                          : done
-                            ? "bg-emerald-500 text-white"
-                            : "bg-slate-200 dark:bg-slate-800 text-slate-500"
-                      }`}
-                    >
-                      {done ? "✓" : idx + 1}
-                    </span>
-                    <span>{label}</span>
-                  </button>
-                  {idx < steps.length - 1 && (
-                    <div className="w-4 h-px bg-slate-200 dark:bg-slate-800" />
-                  )}
-                </React.Fragment>
-              );
-            })}
-          </div>
-
-          <CustomSelect
-            className="w-[148px] shrink-0"
-            size="sm"
-            menuAlign="right"
-            value={uiLang}
-            options={UI_LANGUAGE_OPTIONS}
-            onChange={handleLanguageChange}
-          />
+                    {done ? "✓" : idx + 1}
+                  </span>
+                  <span>{label}</span>
+                </button>
+                {idx < steps.length - 1 && (
+                  <div className="w-4 h-px bg-slate-200 dark:bg-slate-800" />
+                )}
+              </React.Fragment>
+            );
+          })}
         </div>
 
-        {/* Body */}
-        <div className="p-7 min-h-[360px] flex flex-col justify-center">
+        <CustomSelect
+          className="w-[152px] shrink-0"
+          size="sm"
+          menuAlign="right"
+          value={uiLang}
+          options={UI_LANGUAGE_OPTIONS}
+          onChange={handleLanguageChange}
+        />
+      </div>
+
+      {/* Main Content Area (Full-bleed, no nested modal card) */}
+      <div className="flex-1 overflow-y-auto flex items-center justify-center px-10 py-6">
+        <div className="w-full max-w-2xl">
           {/* STEP 0: WELCOME & FEATURE OVERVIEW */}
           {step === 0 && (
             <div className="space-y-6">
@@ -461,47 +461,47 @@ export const OnboardingWizard: React.FC<Props> = ({
             </div>
           )}
         </div>
+      </div>
 
-        {/* Bottom Footer Actions */}
-        <div className="px-7 py-4 border-t border-slate-200/80 dark:border-slate-800/80 bg-slate-50/60 dark:bg-slate-950/40 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-            <ShieldCheck className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400" />
-            <span>TransShotX</span>
-          </div>
+      {/* Bottom Footer Actions */}
+      <div className="h-16 px-8 border-t border-slate-200/80 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-900/40 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+          <ShieldCheck className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400" />
+          <span>TransShotX</span>
+        </div>
 
-          <div className="flex items-center gap-2">
-            {step > 0 && (
-              <button
-                type="button"
-                onClick={() => setStep((s) => (s - 1) as 0 | 1 | 2)}
-                className="flex items-center gap-1 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 transition cursor-pointer"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-                {t("obPrevBtn")}
-              </button>
-            )}
+        <div className="flex items-center gap-2">
+          {step > 0 && (
+            <button
+              type="button"
+              onClick={() => setStep((s) => (s - 1) as 0 | 1 | 2)}
+              className="flex items-center gap-1 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 transition cursor-pointer"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              {t("obPrevBtn")}
+            </button>
+          )}
 
-            {step < 2 ? (
-              <button
-                type="button"
-                onClick={() => setStep((s) => (s + 1) as 0 | 1 | 2)}
-                className="flex items-center gap-1 px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:brightness-110 text-white text-xs font-medium shadow-sm transition cursor-pointer"
-              >
-                {t("obNextBtn")}
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={!permStatus.all_granted || finishing}
-                onClick={handleFinish}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-medium shadow-sm transition cursor-pointer"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                {t("obStartBtn")}
-              </button>
-            )}
-          </div>
+          {step < 2 ? (
+            <button
+              type="button"
+              onClick={() => setStep((s) => (s + 1) as 0 | 1 | 2)}
+              className="flex items-center gap-1 px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:brightness-110 text-white text-xs font-medium shadow-sm transition cursor-pointer"
+            >
+              {t("obNextBtn")}
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={!permStatus.all_granted || finishing}
+              onClick={handleFinish}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-medium shadow-sm transition cursor-pointer"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              {t("obStartBtn")}
+            </button>
+          )}
         </div>
       </div>
     </div>
