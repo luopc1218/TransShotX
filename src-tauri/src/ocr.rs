@@ -78,17 +78,112 @@ fn recognize_macos_vision(rgba: &RgbaImage) -> Vec<OcrLine> {
 }
 
 #[cfg(target_os = "windows")]
+fn is_cjk_or_punct(ch: char) -> bool {
+    let cp = ch as u32;
+    (0x4E00..=0x9FFF).contains(&cp)
+        || (0x3400..=0x4DBF).contains(&cp)
+        || (0x3000..=0x303F).contains(&cp)
+        || (0x3040..=0x30FF).contains(&cp)
+        || (0xFF00..=0xFFEF).contains(&cp)
+        || (0xAC00..=0xD7AF).contains(&cp)
+}
+
+/// Remove bogus spaces inserted between every CJK character by Windows WinRT OcrEngine
+/// while preserving normal spaces between ASCII/Latin words.
+#[cfg(target_os = "windows")]
+fn clean_winrt_cjk_spaces(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    for i in 0..chars.len() {
+        if chars[i] == ' ' {
+            let prev = if i > 0 { Some(chars[i - 1]) } else { None };
+            let next = if i + 1 < chars.len() { Some(chars[i + 1]) } else { None };
+            if matches!((prev, next), (Some(p), Some(n)) if is_cjk_or_punct(p) || is_cjk_or_punct(n))
+            {
+                continue;
+            }
+        }
+        out.push(chars[i]);
+    }
+    out
+}
+
+/// PowerToys-grade image preprocessing for Windows WinRT OcrEngine:
+/// 1) Auto-invert dark-mode screenshots (WinRT is much more accurate on dark-on-light text)
+/// 2) 2x high-quality upscale for small crops/text (< 1600px)
+/// 3) 24px solid border padding so characters near edges are never dropped
+#[cfg(target_os = "windows")]
+fn preprocess_for_windows_ocr(rgba: &RgbaImage) -> (RgbaImage, f64, f64, f64) {
+    let orig_w = rgba.width().max(1);
+    let orig_h = rgba.height().max(1);
+
+    // Estimate average luminance on a fast 16x16 grid
+    let step_x = (orig_w / 16).max(1);
+    let step_y = (orig_h / 16).max(1);
+    let mut sum_luma = 0.0f64;
+    let mut count = 0u32;
+    let mut y = 0;
+    while y < orig_h {
+        let mut x = 0;
+        while x < orig_w {
+            let p = rgba.get_pixel(x, y);
+            sum_luma += 0.299 * p[0] as f64 + 0.587 * p[1] as f64 + 0.114 * p[2] as f64;
+            count += 1;
+            x += step_x;
+        }
+        y += step_y;
+    }
+    let dark_bg = count > 0 && (sum_luma / count as f64) < 105.0;
+
+    let max_dim = orig_w.max(orig_h);
+    let scale: f64 = if max_dim < 1300 {
+        2.0
+    } else if max_dim < 1800 {
+        1.5
+    } else {
+        1.0
+    };
+    let scaled_w = ((orig_w as f64 * scale).round() as u32).min(2600).max(1);
+    let scaled_h = ((orig_h as f64 * scale).round() as u32).min(2600).max(1);
+
+    let mut work = if scaled_w != orig_w || scaled_h != orig_h {
+        image::imageops::resize(rgba, scaled_w, scaled_h, image::imageops::FilterType::CatmullRom)
+    } else {
+        rgba.clone()
+    };
+
+    if dark_bg {
+        for p in work.pixels_mut() {
+            p[0] = 255 - p[0];
+            p[1] = 255 - p[1];
+            p[2] = 255 - p[2];
+        }
+    }
+
+    let pad: u32 = 24;
+    let mut padded = RgbaImage::from_pixel(
+        scaled_w + pad * 2,
+        scaled_h + pad * 2,
+        image::Rgba([255, 255, 255, 255]),
+    );
+    image::imageops::overlay(&mut padded, &work, pad as i64, pad as i64);
+    (padded, pad as f64, scaled_w as f64, scaled_h as f64)
+}
+
+#[cfg(target_os = "windows")]
 fn recognize_windows_winrt(rgba: &RgbaImage) -> Vec<OcrLine> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+    let (prepared, pad, scaled_w, scaled_h) = preprocess_for_windows_ocr(rgba);
     let tmp_path = std::env::temp_dir().join(format!("transshotx_ocr_{}.png", uuid::Uuid::new_v4()));
-    if rgba.save(&tmp_path).is_err() {
+    let Ok(png_bytes) = crate::capture::encode_fast_png(&prepared) else {
+        return Vec::new();
+    };
+    if std::fs::write(&tmp_path, &png_bytes).is_err() {
         return Vec::new();
     }
-    let w = rgba.width() as f64;
-    let h = rgba.height() as f64;
     let path_str = tmp_path.to_string_lossy().replace('\'', "''");
 
     let script = format!(
@@ -109,6 +204,13 @@ $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Wind
 $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
 $bmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
 $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+if (-not $engine) {{
+  $langs = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
+  if ($langs.Count -gt 0) {{
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langs[0])
+  }}
+}}
+if (-not $engine) {{ exit 0 }}
 $res = Await ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
 $out = @()
 foreach ($line in $res.Lines) {{
@@ -120,12 +222,16 @@ foreach ($line in $res.Lines) {{
     if (($r.X + $r.Width) -gt $maxX) {{ $maxX = $r.X + $r.Width }}
     if (($r.Y + $r.Height) -gt $maxY) {{ $maxY = $r.Y + $r.Height }}
   }}
+  $nx = [Math]::Max(0.0, ($minX - {pad}) / {scaled_w})
+  $ny = [Math]::Max(0.0, ($minY - {pad}) / {scaled_h})
+  $nw = [Math]::Min(1.0 - $nx, ($maxX - $minX) / {scaled_w})
+  $nh = [Math]::Min(1.0 - $ny, ($maxY - $minY) / {scaled_h})
   $out += [PSCustomObject]@{{
     text = $line.Text
-    x = $minX / {w}
-    y = $minY / {h}
-    w = ($maxX - $minX) / {w}
-    h = ($maxY - $minY) / {h}
+    x = $nx
+    y = $ny
+    w = $nw
+    h = $nh
     confidence = 1.0
   }}
 }}
@@ -146,13 +252,17 @@ $out | ConvertTo-Json -Compress
     if stdout.is_empty() {
         return Vec::new();
     }
-    if stdout.starts_with('{') {
+    let mut lines: Vec<OcrLine> = if stdout.starts_with('{') {
         serde_json::from_str::<OcrLine>(&stdout)
             .map(|l| vec![l])
             .unwrap_or_default()
     } else {
         serde_json::from_str::<Vec<OcrLine>>(&stdout).unwrap_or_default()
+    };
+    for line in &mut lines {
+        line.text = clean_winrt_cjk_spaces(&line.text);
     }
+    lines
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
