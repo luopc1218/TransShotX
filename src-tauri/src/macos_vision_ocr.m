@@ -140,3 +140,48 @@ void transshotx_free_cstring(char* ptr) {
         free(ptr);
     }
 }
+
+#import <stdatomic.h>
+#import <time.h>
+
+static _Atomic int64_t g_transshotx_last_scroll_ms = 0;
+static id g_transshotx_scroll_monitor = nil;
+
+static int64_t transshotx_now_ms_monotonic(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_UPTIME_RAW, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
+}
+
+void transshotx_macos_set_window_capture_excluded(void* ns_window_ptr, bool excluded) {
+    if (!ns_window_ptr) return;
+    NSWindow* win = (__bridge NSWindow*)ns_window_ptr;
+    [win setSharingType:(excluded ? NSWindowSharingNone : NSWindowSharingReadOnly)];
+}
+
+void transshotx_macos_set_scroll_monitor_active(bool active) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (active) {
+            if (!g_transshotx_scroll_monitor) {
+                g_transshotx_scroll_monitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskScrollWheel
+                                                                                     handler:^(NSEvent* _Nonnull event) {
+                    (void)event;
+                    atomic_store(&g_transshotx_last_scroll_ms, transshotx_now_ms_monotonic());
+                }];
+            }
+        } else {
+            if (g_transshotx_scroll_monitor) {
+                [NSEvent removeMonitor:g_transshotx_scroll_monitor];
+                g_transshotx_scroll_monitor = nil;
+            }
+            atomic_store(&g_transshotx_last_scroll_ms, 0);
+        }
+    });
+}
+
+int64_t transshotx_macos_last_scroll_ms(void) {
+    int64_t last = atomic_load(&g_transshotx_last_scroll_ms);
+    if (last <= 0) return -1;
+    int64_t diff = transshotx_now_ms_monotonic() - last;
+    return diff >= 0 ? diff : 0;
+}

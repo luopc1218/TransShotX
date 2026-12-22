@@ -149,6 +149,8 @@ export const OverlayWindow: React.FC = () => {
   // Low-frequency React state ONLY for toolbar visibility and tool buttons
   const [toolbarSelection, setToolbarSelection] = useState<GlobalRect | null>(null);
   const [scrollMaskMode, setScrollMaskMode] = useState(false);
+  const scrollMaskModeRef = useRef(false);
+  const lastWheelPulseRef = useRef(0);
   const [activeTool, setActiveTool] = useState<ToolType>("select");
   const [strokeSize, setStrokeSize] = useState<number>(4);
   const [strokeColor, setStrokeColor] = useState<string>("#ef4444");
@@ -506,6 +508,7 @@ export const OverlayWindow: React.FC = () => {
     setAnnoCount(0);
     setSubmitting(false);
     setToolbarSelection(null);
+    scrollMaskModeRef.current = false;
     setScrollMaskMode(false);
   }, [applySelectionToDom, renderAnnotationsCanvas]);
 
@@ -543,6 +546,7 @@ export const OverlayWindow: React.FC = () => {
       setActiveTool("select");
       setAnnoCount(0);
       setSubmitting(false);
+      scrollMaskModeRef.current = false;
       setScrollMaskMode(false);
       setToolbarSelection(info.initial_selection ?? null);
 
@@ -795,6 +799,7 @@ export const OverlayWindow: React.FC = () => {
           maskGroupRef.current.style.opacity = "1";
         }
         setToolbarSelection(null);
+        scrollMaskModeRef.current = true;
         setScrollMaskMode(true);
       })
     );
@@ -1247,6 +1252,13 @@ export const OverlayWindow: React.FC = () => {
     r !== null && gx >= r.x && gx <= r.x + r.w && gy >= r.y && gy <= r.y + r.h;
 
   const onMouseDown = (e: React.MouseEvent) => {
+    if (scrollMaskModeRef.current) {
+      e.preventDefault();
+      if (e.button === 2) {
+        invoke("cancel_scroll_capture");
+      }
+      return;
+    }
     if (e.button === 2) {
       invoke("cancel_overlay");
       return;
@@ -1376,6 +1388,7 @@ export const OverlayWindow: React.FC = () => {
     // Industry-standard multi-screen overlay behavior: follow pointer focus across monitors
     // BEFORE mousedown so the very first click+drag on another screen works immediately,
     // while never stealing focus mid-drag from another screen.
+    if (scrollMaskModeRef.current) return;
     if (dragModeRef.current === "none" && !remoteDraggingRef.current && !document.hasFocus()) {
       getCurrentWindow().setFocus().catch(() => {});
     }
@@ -1384,28 +1397,47 @@ export const OverlayWindow: React.FC = () => {
   return (
     <div
       ref={rootRef}
-      className="fixed inset-0 w-screen h-screen overflow-hidden cursor-crosshair select-none"
+      className={`fixed inset-0 w-screen h-screen overflow-hidden select-none ${
+        scrollMaskMode ? "cursor-default" : "cursor-crosshair"
+      }`}
       onMouseEnter={ensureFocusOnHover}
       onMouseMove={ensureFocusOnHover}
       onMouseDown={onMouseDown}
+      onWheel={() => {
+        if (!scrollMaskModeRef.current) return;
+        const now = performance.now();
+        if (now - lastWheelPulseRef.current > 60) {
+          lastWheelPulseRef.current = now;
+          invoke("scroll_mask_passthrough_pulse").catch(() => {});
+        }
+      }}
       onMouseLeave={() => {
         if (dragModeRef.current === "none") {
           hideCrosshair();
           hideMagnifier();
         }
       }}
-      onDoubleClick={() => {
+      onDoubleClick={(e) => {
+        if (scrollMaskModeRef.current) {
+          e.preventDefault();
+          invoke("finish_scroll_capture", { action: "copy_only" }).catch(() => {});
+          return;
+        }
         if (selRef.current && selRef.current.w > 10 && selRef.current.h > 10) {
           handleAction("copy_only");
         }
       }}
       onContextMenu={(e) => {
         e.preventDefault();
-        invoke("cancel_overlay");
+        if (scrollMaskModeRef.current) {
+          invoke("cancel_scroll_capture");
+        } else {
+          invoke("cancel_overlay");
+        }
       }}
     >
-      {/* 1/255 alpha hit-test layer so macOS transparent NSWindow captures 100% of mouse events (hidden in scroll-mask mode so capture hole is 100% pure transparent) */}
-      {!scrollMaskMode && <div className="fixed inset-0 bg-black/[0.005]" />}
+      {/* 1/255 alpha hit-test layer so macOS transparent NSWindow intercepts 100% of clicks (in scroll-mask mode, overlay is excluded from OS screen capture via NSWindowSharingNone/WDA_EXCLUDEFROMCAPTURE) */}
+      <div className="fixed inset-0 bg-black/[0.005]" />
 
       {/* GPU-composited dim masks with 150ms smooth fade-in (either full screen OR 4 surrounding strips) */}
       <div

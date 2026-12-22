@@ -2,7 +2,8 @@ use crate::capture::{CapturedMonitor, GlobalRect, OverlayMonitorInfo, WindowRect
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[cfg(target_os = "macos")]
 use tauri::{LogicalPosition, LogicalSize, TitleBarStyle};
 #[cfg(not(target_os = "macos"))]
@@ -10,8 +11,59 @@ use tauri::{PhysicalPosition, PhysicalSize};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 static OVERLAY_SESSION_ID: AtomicU64 = AtomicU64::new(0);
+static SCROLL_MASK_ACTIVE: AtomicBool = AtomicBool::new(false);
+static SCROLL_IS_PASSTHROUGH: AtomicBool = AtomicBool::new(false);
+static SCROLL_PASSTHROUGH_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 static OVERLAY_BOUNDS_CACHE: Lazy<Mutex<HashMap<String, (i32, i32, u32, u32)>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn transshotx_macos_set_window_capture_excluded(ns_window_ptr: *mut std::ffi::c_void, excluded: bool);
+    fn transshotx_macos_set_scroll_monitor_active(active: bool);
+    fn transshotx_macos_last_scroll_ms() -> i64;
+}
+
+pub fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let win_clone = win.clone();
+        let _ = win.run_on_main_thread(move || unsafe {
+            if let Ok(ns_win) = win_clone.ns_window() {
+                if !ns_win.is_null() {
+                    transshotx_macos_set_window_capture_excluded(
+                        ns_win as *mut std::ffi::c_void,
+                        excluded,
+                    );
+                }
+            }
+        });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn SetWindowDisplayAffinity(hwnd: isize, affinity: u32) -> i32;
+        }
+        if let Ok(hwnd) = win.hwnd() {
+            // WDA_EXCLUDEFROMCAPTURE = 0x11, WDA_NONE = 0x00
+            unsafe {
+                let _ = SetWindowDisplayAffinity(hwnd.0 as isize, if excluded { 0x11 } else { 0x00 });
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (win, excluded);
+    }
+}
 
 pub fn current_overlay_session_id() -> u64 {
     OVERLAY_SESSION_ID.load(Ordering::SeqCst)
@@ -292,9 +344,13 @@ pub fn show_all_overlay_windows(
     Ok(session_id)
 }
 
-/// Keep the dim mask around the selected capture region during scrolling capture,
-/// while making every overlay window 100% click-through so mouse wheel / trackpad
-/// scrolling passes directly to the target window underneath.
+/// Keep the dim mask around the selected capture region during scrolling capture:
+/// - Overlay stays shielded (`ignore_cursor_events = false`) so clicking or double-clicking
+///   NEVER hits the underlying page, and double-click finishes & copies to clipboard.
+/// - Excluded from OS screen capture (`NSWindowSharingNone` / `WDA_EXCLUDEFROMCAPTURE`) so
+///   the captured frames are 100% raw, untouched pixels.
+/// - On wheel/trackpad scroll, temporarily enables click-through for 260ms (extended live
+///   via macOS global scroll monitor) so native scrolling flows smoothly without Accessibility permission.
 pub fn enter_scroll_mask_mode(app: &AppHandle, gx: f64, gy: f64, gw: f64, gh: f64) {
     let rect = GlobalRect {
         x: gx,
@@ -302,18 +358,78 @@ pub fn enter_scroll_mask_mode(app: &AppHandle, gx: f64, gy: f64, gw: f64, gh: f6
         w: gw,
         h: gh,
     };
+    SCROLL_MASK_ACTIVE.store(true, Ordering::SeqCst);
+    SCROLL_IS_PASSTHROUGH.store(false, Ordering::SeqCst);
+    SCROLL_PASSTHROUGH_UNTIL_MS.store(0, Ordering::SeqCst);
+
+    #[cfg(target_os = "macos")]
+    unsafe {
+        transshotx_macos_set_scroll_monitor_active(true);
+    }
+
     let _ = app.emit("overlay-scroll-mode", &rect);
     for (label, win) in app.webview_windows() {
         if label.starts_with("overlay-") {
-            let _ = win.set_ignore_cursor_events(true);
+            set_window_capture_excluded(&win, true);
+            let _ = win.set_ignore_cursor_events(false);
+        }
+    }
+
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        while SCROLL_MASK_ACTIVE.load(Ordering::SeqCst) {
+            let now = now_unix_ms();
+            let until = SCROLL_PASSTHROUGH_UNTIL_MS.load(Ordering::SeqCst);
+            #[cfg(target_os = "macos")]
+            let recent_os_scroll = unsafe {
+                let age = transshotx_macos_last_scroll_ms();
+                age >= 0 && age < 260
+            };
+            #[cfg(not(target_os = "macos"))]
+            let recent_os_scroll = false;
+
+            let want_passthrough = now < until || recent_os_scroll;
+            let cur = SCROLL_IS_PASSTHROUGH.load(Ordering::SeqCst);
+            if want_passthrough != cur {
+                SCROLL_IS_PASSTHROUGH.store(want_passthrough, Ordering::SeqCst);
+                for (label, win) in app_clone.webview_windows() {
+                    if label.starts_with("overlay-") {
+                        let _ = win.set_ignore_cursor_events(want_passthrough);
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(35));
+        }
+    });
+}
+
+pub fn pulse_scroll_mask_passthrough(app: &AppHandle) {
+    if !SCROLL_MASK_ACTIVE.load(Ordering::SeqCst) {
+        return;
+    }
+    SCROLL_PASSTHROUGH_UNTIL_MS.store(now_unix_ms() + 280, Ordering::SeqCst);
+    if !SCROLL_IS_PASSTHROUGH.swap(true, Ordering::SeqCst) {
+        for (label, win) in app.webview_windows() {
+            if label.starts_with("overlay-") {
+                let _ = win.set_ignore_cursor_events(true);
+            }
         }
     }
 }
 
 pub fn hide_all_overlay_windows(app: &AppHandle) {
+    SCROLL_MASK_ACTIVE.store(false, Ordering::SeqCst);
+    SCROLL_IS_PASSTHROUGH.store(false, Ordering::SeqCst);
+    SCROLL_PASSTHROUGH_UNTIL_MS.store(0, Ordering::SeqCst);
+    #[cfg(target_os = "macos")]
+    unsafe {
+        transshotx_macos_set_scroll_monitor_active(false);
+    }
+
     let _ = app.emit("overlay-close", ());
     for (label, win) in app.webview_windows() {
         if label.starts_with("overlay-") {
+            set_window_capture_excluded(&win, false);
             let _ = win.set_ignore_cursor_events(false);
             let _ = win.hide();
         }
@@ -652,8 +768,8 @@ pub fn open_scroll_hud_window(
     gw: f64,
     gh: f64,
 ) -> Result<(), String> {
-    let hud_w = 430.0;
-    let hud_h = 54.0;
+    let hud_w = 520.0;
+    let hud_h = 56.0;
     let hud_x = (gx + (gw - hud_w) / 2.0).max(16.0);
     let hud_y = if gy + gh + hud_h + 24.0 < 1000.0 {
         gy + gh + 12.0
@@ -674,8 +790,13 @@ pub fn open_scroll_hud_window(
                 (hud_x * sf).round() as i32,
                 (hud_y * sf).round() as i32,
             ));
+            let _ = win.set_size(PhysicalSize::new(
+                (hud_w * sf).round() as u32,
+                (hud_h * sf).round() as u32,
+            ));
         }
         let _ = app.emit_to("scroll-hud", "scroll-hud-reset", ());
+        set_window_capture_excluded(&win, true);
         let _ = win.set_always_on_top(true);
         let _ = win.show();
         elevate_macos_window_level(&win, 1001);
@@ -700,6 +821,7 @@ pub fn open_scroll_hud_window(
     .build()
     .map_err(|e| format!("Failed to open scroll HUD: {e}"))?;
 
+    set_window_capture_excluded(&win, true);
     elevate_macos_window_level(&win, 1001);
     Ok(())
 }

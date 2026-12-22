@@ -924,6 +924,11 @@ fn cancel_scroll_capture(app: AppHandle, state: State<AppState>) {
 }
 
 #[tauri::command]
+fn scroll_mask_passthrough_pulse(app: AppHandle) {
+    window::pulse_scroll_mask_passthrough(&app);
+}
+
+#[tauri::command]
 async fn complete_region_capture(
     app: AppHandle,
     gx: f64,
@@ -1556,6 +1561,7 @@ pub fn run() {
             start_scroll_capture,
             finish_scroll_capture,
             cancel_scroll_capture,
+            scroll_mask_passthrough_pulse,
             get_pinned_image,
             set_sticky_window_bounds,
             close_pin_window,

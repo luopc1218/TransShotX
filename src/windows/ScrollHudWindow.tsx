@@ -88,12 +88,12 @@ export const ScrollHudWindow: React.FC = () => {
           </span>
           <ScrollText className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
           <div className="min-w-0 leading-tight">
-            <div className="text-[11px] font-semibold truncate">
+            <div className="text-[11px] font-semibold whitespace-nowrap">
               {progress.height > 0
                 ? `${progress.width} × ${progress.height} px`
                 : t("scrollCapturing")}
             </div>
-            <div className="text-[10px] text-slate-400 truncate">
+            <div className="text-[10px] text-slate-300/90 whitespace-nowrap">
               {t("scrollHint")}
             </div>
           </div>
