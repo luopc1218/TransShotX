@@ -488,6 +488,7 @@ fn command_exists(bin: &str) -> bool {
     }
 }
 
+#[allow(dead_code)]
 fn has_rapidocr() -> bool {
     bundled_rapidocr_exe().is_some() || resolve_rapidocr_python().is_some()
 }
