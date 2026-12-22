@@ -1103,9 +1103,9 @@ export const SettingsWindow: React.FC = () => {
                   return (
                     <div
                       key={p.id}
-                      className={`rounded-2xl border transition overflow-hidden ${
+                      className={`rounded-2xl border transition ${
                         isExpanded
-                          ? "bg-white dark:bg-slate-900/95 border-blue-400/90 dark:border-cyan-500/50 shadow-sm"
+                          ? "bg-white dark:bg-slate-900/95 border-blue-400/90 dark:border-cyan-500/50 shadow-sm relative z-20"
                           : isDefaultChat || isDefaultImage
                             ? "bg-white dark:bg-slate-900/80 border-blue-200/90 dark:border-cyan-500/30 hover:border-blue-300 dark:hover:border-cyan-500/50"
                             : "bg-white/80 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700"
