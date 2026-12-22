@@ -237,15 +237,16 @@ pub fn show_all_overlay_windows(
     let session_id = OVERLAY_SESSION_ID.fetch_add(1, Ordering::SeqCst) + 1;
     let clamped_active = active_idx.min(monitors.len().saturating_sub(1));
 
-    // Show the active monitor FIRST so the screen under the user's cursor responds immediately
+    // Show non-active monitors first and the active monitor under the cursor LAST
+    // so the active overlay always ends up as the OS key window (Space/Esc/C work on first press!).
     let mut order: Vec<usize> = Vec::with_capacity(monitors.len());
     if !monitors.is_empty() {
-        order.push(clamped_active);
         for i in 0..monitors.len() {
             if i != clamped_active {
                 order.push(i);
             }
         }
+        order.push(clamped_active);
     }
 
     let mut bounds_cache = OVERLAY_BOUNDS_CACHE.lock();

@@ -557,6 +557,7 @@ export const OverlayWindow: React.FC = () => {
 
       // Immediately render crosshair & magnifier on Frame 0 under the user's cursor (zero click needed!)
       if (!info.initial_selection && info.initial_cursor) {
+        window.focus();
         const [cx, cy] = info.initial_cursor;
         lastMouseGlobalRef.current = { x: info.log_x + cx, y: info.log_y + cy };
         if (crossHRef.current) {

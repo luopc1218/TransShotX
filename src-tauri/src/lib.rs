@@ -245,17 +245,10 @@ fn trigger_region_capture(app: &AppHandle) -> Result<(), String> {
     let cursor_log = current_cursor_logical(app, &monitors);
     let active_idx = find_active_monitor_index(app, &monitors);
 
-    // Show overlays IMMEDIATELY without waiting for slow OS window enumeration
-    let session_id = window::show_all_overlay_windows(app, &monitors, &[], active_idx, cursor_log, None)?;
-
-    // Enumerate visible windows asynchronously in background for Space window-pick mode
-    let app_bg = app.clone();
-    let monitors_bg = monitors.clone();
-    std::thread::spawn(move || {
-        let st = app_bg.state::<AppState>();
-        let wins = st.capture.snapshot_visible_windows(&monitors_bg);
-        let _ = app_bg.emit("overlay-windows", &wins);
-    });
+    // Enumerate visible windows (~1ms via native CGWindowList on macOS) BEFORE showing overlays
+    // so pressing Space immediately on Frame 0 always has every window ready.
+    let windows = state.capture.snapshot_visible_windows(&monitors);
+    let session_id = window::show_all_overlay_windows(app, &monitors, &windows, active_idx, cursor_log, None)?;
 
     spawn_overlay_focus_watcher(
         app.clone(),

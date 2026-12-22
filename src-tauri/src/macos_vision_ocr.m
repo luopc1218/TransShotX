@@ -41,6 +41,16 @@ void transshotx_macos_focus_overlay_webview(void* ns_window_ptr) {
         } else if (win.contentView) {
             [win makeFirstResponder:win.contentView];
         }
+        // Re-assert key window + first responder on next runloop tick so Accessory apps
+        // reliably deliver the very first Space/Esc/C keydown without needing a mouse click.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [NSApp activateIgnoringOtherApps:YES];
+            [win makeKeyAndOrderFront:nil];
+            WKWebView* wv = find_wkwebview(win.contentView);
+            if (wv) {
+                [win makeFirstResponder:wv];
+            }
+        });
     }
 }
 
@@ -196,20 +206,24 @@ char* transshotx_macos_list_visible_windows_json(void) {
         if (!rawList) return strdup("[]");
 
         NSArray* list = (__bridge_transfer NSArray*)rawList;
-        pid_t selfPid = getpid();
         NSMutableArray* results = [NSMutableArray arrayWithCapacity:list.count];
 
         for (NSDictionary* info in list) {
-            NSNumber* pidNum = info[(id)kCGWindowOwnerPID];
-            if (pidNum && pidNum.intValue == selfPid) continue;
-
             NSNumber* layerNum = info[(id)kCGWindowLayer];
             int layer = layerNum ? layerNum.intValue : 0;
-            // Include standard app windows (0) and floating utility/PiP windows (3)
+            // Include standard app windows (0) and floating utility/PiP windows (3).
+            // Our capture overlay (level 1000) and scroll HUD (level 1001) are excluded automatically.
             if (layer != 0 && layer != 3) continue;
 
             NSNumber* alphaNum = info[(id)kCGWindowAlpha];
             if (alphaNum && alphaNum.doubleValue <= 0.01) continue;
+
+            NSString* title = info[(id)kCGWindowName] ?: @"";
+            if ([title isEqualToString:@"TransShotX Capture"] ||
+                [title isEqualToString:@"TransShotX Scroll Capture"] ||
+                [title isEqualToString:@"TransShotX Toast"]) {
+                continue;
+            }
 
             NSString* owner = info[(id)kCGWindowOwnerName] ?: @"";
             if ([owner isEqualToString:@"Window Server"] ||
@@ -230,7 +244,6 @@ char* transshotx_macos_list_visible_windows_json(void) {
             }
             if (rect.size.width < 40.0 || rect.size.height < 40.0) continue;
 
-            NSString* title = info[(id)kCGWindowName] ?: @"";
             [results addObject:@{
                 @"x": @(rect.origin.x),
                 @"y": @(rect.origin.y),
