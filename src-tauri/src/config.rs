@@ -1,6 +1,49 @@
+use once_cell::sync::Lazy;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+
+static ACTIVE_PROXY: Lazy<Mutex<(String, String)>> =
+    Lazy::new(|| Mutex::new(("system".into(), String::new())));
+
+pub fn sync_active_proxy(mode: &str, url: &str) {
+    let mut g = ACTIVE_PROXY.lock();
+    g.0 = mode.trim().to_string();
+    g.1 = url.trim().to_string();
+}
+
+/// Build a reqwest::Client that universally obeys the user's proxy preference
+/// (`system` | `direct` | `custom` HTTP / HTTPS / SOCKS5).
+pub fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
+    let (mode, url) = ACTIVE_PROXY.lock().clone();
+    let mut builder = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .user_agent("TransShotX");
+
+    match mode.as_str() {
+        "direct" => {
+            builder = builder.no_proxy();
+        }
+        "custom" => {
+            if !url.is_empty() {
+                let normalized = if url.contains("://") {
+                    url
+                } else {
+                    format!("http://{url}")
+                };
+                let proxy = reqwest::Proxy::all(&normalized)
+                    .map_err(|e| format!("代理地址无效 ({normalized}): {e}"))?;
+                builder = builder.proxy(proxy);
+            }
+        }
+        _ => {}
+    }
+
+    builder
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -163,6 +206,10 @@ fn default_ocr_engine() -> String {
     "auto".into()
 }
 
+fn default_proxy_mode() -> String {
+    "system".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default = "default_true")]
@@ -187,6 +234,10 @@ pub struct AppConfig {
     pub ui_language: String,
     #[serde(default)]
     pub onboarding_completed: bool,
+    #[serde(default = "default_proxy_mode")]
+    pub proxy_mode: String,
+    #[serde(default)]
+    pub proxy_url: String,
     pub active_profile_id: String,
     #[serde(default)]
     pub active_image_profile_id: String,
@@ -218,6 +269,8 @@ impl Default for AppConfig {
             save_dir: String::new(),
             ui_language: default_ui_language(),
             onboarding_completed: false,
+            proxy_mode: default_proxy_mode(),
+            proxy_url: String::new(),
             active_profile_id: String::new(),
             active_image_profile_id: String::new(),
             profiles: Vec::new(),
@@ -301,15 +354,18 @@ pub fn load_config() -> AppConfig {
             if changed {
                 let _ = save_config(&cfg);
             }
+            sync_active_proxy(&cfg.proxy_mode, &cfg.proxy_url);
             return cfg;
         }
     }
     let default_cfg = AppConfig::default();
     let _ = save_config(&default_cfg);
+    sync_active_proxy(&default_cfg.proxy_mode, &default_cfg.proxy_url);
     default_cfg
 }
 
 pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
+    sync_active_proxy(&cfg.proxy_mode, &cfg.proxy_url);
     let path = config_path();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {e}"))?;

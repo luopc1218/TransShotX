@@ -2,7 +2,6 @@ use crate::config::{AiProfile, GlossaryPreset, ProviderType};
 use crate::ocr::OcrBlock;
 use base64::Engine as _;
 use futures_util::StreamExt;
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
@@ -168,10 +167,7 @@ pub async fn run_ai_image_edit(
     };
 
     let timeout_secs = profile.timeout_secs.unwrap_or(90).clamp(10, 300);
-    let client = Client::builder()
-        .timeout(std::time::Duration::from_secs(timeout_secs))
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let client = crate::config::build_http_client(timeout_secs)?;
 
     match profile.provider {
         ProviderType::Gemini => {
@@ -317,10 +313,7 @@ pub async fn fetch_models(profile: &AiProfile) -> Result<Vec<String>, String> {
         return Err("请先填写 API Key".into());
     }
 
-    let client = Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let client = crate::config::build_http_client(15)?;
 
     match profile.provider {
         ProviderType::OpenaiCompatible => {
@@ -431,10 +424,7 @@ pub async fn test_connection(profile: &AiProfile) -> Result<String, String> {
         return Err("请先填写 API Key".into());
     }
 
-    let client = Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let client = crate::config::build_http_client(20)?;
 
     match profile.provider {
         ProviderType::OpenaiCompatible => {
@@ -562,10 +552,7 @@ pub async fn translate_ocr_blocks(
     );
 
     let timeout_secs = profile.timeout_secs.unwrap_or(60).clamp(10, 300);
-    let client = Client::builder()
-        .timeout(std::time::Duration::from_secs(timeout_secs))
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let client = crate::config::build_http_client(timeout_secs)?;
 
     let raw_reply = match profile.provider {
         ProviderType::OpenaiCompatible => {
@@ -875,10 +862,7 @@ async fn stream_openai(
     }
 
     let timeout_secs = profile.timeout_secs.unwrap_or(60).clamp(10, 300);
-    let client = Client::builder()
-        .timeout(std::time::Duration::from_secs(timeout_secs))
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let client = crate::config::build_http_client(timeout_secs)?;
     let url = format!("{base}/chat/completions");
     let mut body = json!({
         "model": profile.model.trim(),
@@ -1047,10 +1031,7 @@ async fn stream_gemini(
     }
 
     let timeout_secs = profile.timeout_secs.unwrap_or(60).clamp(10, 300);
-    let client = Client::builder()
-        .timeout(std::time::Duration::from_secs(timeout_secs))
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let client = crate::config::build_http_client(timeout_secs)?;
     let resp = client
         .post(&url)
         .header("x-goog-api-key", key)
@@ -1187,10 +1168,7 @@ async fn stream_anthropic(
         profile.base_url.trim().trim_end_matches('/')
     };
     let timeout_secs = profile.timeout_secs.unwrap_or(60).clamp(10, 300);
-    let client = Client::builder()
-        .timeout(std::time::Duration::from_secs(timeout_secs))
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let client = crate::config::build_http_client(timeout_secs)?;
     let url = format!("{base}/messages");
     let mut body = json!({
         "model": profile.model.trim(),

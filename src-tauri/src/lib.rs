@@ -484,6 +484,17 @@ struct UpdateCheckResult {
     latest_version: String,
     has_update: bool,
     release_url: Option<String>,
+    download_url: Option<String>,
+    asset_name: Option<String>,
+    message: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct UpdateDownloadProgress {
+    stage: String,
+    percent: u8,
+    downloaded_mb: f64,
+    total_mb: f64,
     message: String,
 }
 
@@ -598,14 +609,51 @@ fn instant_save_png(app: &AppHandle, png_bytes: &[u8], suffix: &str) -> Result<S
     Ok(full_path.to_string_lossy().into_owned())
 }
 
+fn pick_platform_release_asset(assets: &[serde_json::Value]) -> Option<(String, String)> {
+    let find_suffix = |suffix: &str| -> Option<(String, String)> {
+        assets.iter().find_map(|a| {
+            let name = a["name"].as_str()?;
+            let url = a["browser_download_url"].as_str()?;
+            if name.ends_with(suffix) {
+                Some((name.to_string(), url.to_string()))
+            } else {
+                None
+            }
+        })
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        return find_suffix("_x64-setup.exe").or_else(|| find_suffix(".msi"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let running_from_app = std::env::current_exe()
+            .ok()
+            .map(|p| p.to_string_lossy().contains(".app/Contents/MacOS"))
+            .unwrap_or(false);
+        if running_from_app {
+            if let Some(hit) = find_suffix("_aarch64.app.tar.gz").or_else(|| find_suffix(".app.tar.gz")) {
+                return Some(hit);
+            }
+        }
+        return find_suffix("_aarch64.dmg").or_else(|| find_suffix(".dmg"));
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        if std::env::var("APPIMAGE").is_ok() {
+            if let Some(hit) = find_suffix(".AppImage") {
+                return Some(hit);
+            }
+        }
+        return find_suffix("_amd64.deb").or_else(|| find_suffix(".AppImage"));
+    }
+}
+
 #[tauri::command]
 async fn check_for_updates() -> Result<UpdateCheckResult, String> {
     let current = env!("CARGO_PKG_VERSION").to_string();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .user_agent("TransShotX-Updater")
-        .build()
-        .map_err(|e| format!("网络初始化失败: {e}"))?;
+    let client = config::build_http_client(12)?;
 
     let url = "https://api.github.com/repos/luopc1218/TransShotX/releases/latest";
     let resp = match client.get(url).send().await {
@@ -616,7 +664,9 @@ async fn check_for_updates() -> Result<UpdateCheckResult, String> {
                 latest_version: current,
                 has_update: false,
                 release_url: None,
-                message: format!("网络检查失败，请稍后重试（{e}）"),
+                download_url: None,
+                asset_name: None,
+                message: format!("网络检查失败，请检查网络或代理设置（{e}）"),
             });
         }
     };
@@ -627,6 +677,8 @@ async fn check_for_updates() -> Result<UpdateCheckResult, String> {
             latest_version: current.clone(),
             has_update: false,
             release_url: None,
+            download_url: None,
+            asset_name: None,
             message: format!("当前已是最新版本 (v{current})"),
         });
     }
@@ -637,6 +689,8 @@ async fn check_for_updates() -> Result<UpdateCheckResult, String> {
             latest_version: current,
             has_update: false,
             release_url: None,
+            download_url: None,
+            asset_name: None,
             message: format!("检查更新服务暂时不可用 (HTTP {})", resp.status()),
         });
     }
@@ -651,6 +705,10 @@ async fn check_for_updates() -> Result<UpdateCheckResult, String> {
         .trim_start_matches('v')
         .to_string();
     let html_url = body["html_url"].as_str().map(|s| s.to_string());
+    let assets = body["assets"].as_array().cloned().unwrap_or_default();
+    let (asset_name, download_url) = pick_platform_release_asset(&assets)
+        .map(|(n, u)| (Some(n), Some(u)))
+        .unwrap_or((None, None));
     let has_update = tag != current && !tag.is_empty();
 
     Ok(UpdateCheckResult {
@@ -658,12 +716,177 @@ async fn check_for_updates() -> Result<UpdateCheckResult, String> {
         latest_version: tag.clone(),
         has_update,
         release_url: html_url,
+        download_url,
+        asset_name,
         message: if has_update {
             format!("发现新版本 v{tag}（当前 v{current}）")
         } else {
             format!("当前已是最新版本 (v{current})")
         },
     })
+}
+
+#[tauri::command]
+async fn download_and_install_update(
+    app: AppHandle,
+    url: String,
+    asset_name: String,
+) -> Result<(), String> {
+    use futures_util::StreamExt;
+    use std::io::Write;
+
+    let emit_prog = |stage: &str, percent: u8, dl: u64, total: u64, msg: &str| {
+        let _ = app.emit(
+            "update-download-progress",
+            UpdateDownloadProgress {
+                stage: stage.into(),
+                percent,
+                downloaded_mb: dl as f64 / (1024.0 * 1024.0),
+                total_mb: total as f64 / (1024.0 * 1024.0),
+                message: msg.into(),
+            },
+        );
+    };
+
+    emit_prog("connecting", 0, 0, 0, "正在连接下载服务器...");
+    let client = config::build_http_client(300)?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("下载更新失败: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("下载更新失败 (HTTP {})", resp.status()));
+    }
+
+    let total = resp.content_length().unwrap_or(0);
+    let safe_name = asset_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
+        .collect::<String>();
+    let target_path = std::env::temp_dir().join(format!("transshotx_upd_{safe_name}"));
+    let mut file = fs::File::create(&target_path).map_err(|e| format!("创建临时安装包失败: {e}"))?;
+
+    let mut downloaded: u64 = 0;
+    let mut last_pct: u8 = 255;
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|e| format!("下载中断: {e}"))?;
+        file.write_all(&bytes)
+            .map_err(|e| format!("写入更新文件失败: {e}"))?;
+        downloaded += bytes.len() as u64;
+        let pct = if total > 0 {
+            ((downloaded * 100) / total).min(100) as u8
+        } else {
+            0
+        };
+        if pct != last_pct {
+            last_pct = pct;
+            emit_prog(
+                "downloading",
+                pct,
+                downloaded,
+                total,
+                &format!("正在下载更新 {pct}%..."),
+            );
+        }
+    }
+    let _ = file.flush();
+    drop(file);
+
+    emit_prog("installing", 100, downloaded, total, "下载完成，正在自动安装并重启...");
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::process::Command;
+        if safe_name.ends_with(".exe") {
+            // Silent NSIS in-place upgrade (/S), installer automatically replaces & relaunches
+            Command::new(&target_path)
+                .arg("/S")
+                .spawn()
+                .map_err(|e| format!("启动静默更新安装程序失败: {e}"))?;
+        } else {
+            Command::new("msiexec")
+                .args(["/i", &target_path.to_string_lossy(), "/passive"])
+                .spawn()
+                .map_err(|e| format!("启动 MSI 更新程序失败: {e}"))?;
+        }
+        let app_exit = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            app_exit.exit(0);
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        if safe_name.ends_with(".app.tar.gz") {
+            if let Ok(cur_exe) = std::env::current_exe() {
+                if let Some(app_bundle) = cur_exe
+                    .ancestors()
+                    .find(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
+                {
+                    let parent_dir = app_bundle.parent().unwrap_or(std::path::Path::new("/Applications"));
+                    let tmp_extract = std::env::temp_dir().join(format!("transshotx_app_{}", uuid::Uuid::new_v4()));
+                    let _ = fs::create_dir_all(&tmp_extract);
+                    let tar_ok = Command::new("tar")
+                        .args(["-xzf", &target_path.to_string_lossy(), "-C", &tmp_extract.to_string_lossy()])
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false);
+                    if tar_ok {
+                        let new_app = tmp_extract.join("TransShotX.app");
+                        if new_app.exists() {
+                            // Atomic replace via shell after process exits, then relaunch
+                            let script = format!(
+                                "sleep 1; rm -rf '{}' && mv '{}' '{}' && open '{}'",
+                                app_bundle.to_string_lossy(),
+                                new_app.to_string_lossy(),
+                                parent_dir.join("TransShotX.app").to_string_lossy(),
+                                parent_dir.join("TransShotX.app").to_string_lossy(),
+                            );
+                            let _ = Command::new("sh").args(["-c", &script]).spawn();
+                            let app_exit = app.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(400));
+                                app_exit.exit(0);
+                            });
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        }
+        // Fallback: open .dmg directly
+        let _ = Command::new("open").arg(&target_path).spawn();
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        use std::process::Command;
+        if safe_name.ends_with(".AppImage") {
+            if let Ok(appimage_path) = std::env::var("APPIMAGE") {
+                let _ = Command::new("chmod").args(["+x", &target_path.to_string_lossy()]).status();
+                let script = format!(
+                    "sleep 1; mv -f '{}' '{}' && '{}' &",
+                    target_path.to_string_lossy(),
+                    appimage_path,
+                    appimage_path
+                );
+                let _ = Command::new("sh").args(["-c", &script]).spawn();
+                let app_exit = app.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    app_exit.exit(0);
+                });
+                return Ok(());
+            }
+        }
+        let _ = Command::new("xdg-open").arg(&target_path).spawn();
+    }
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -1633,6 +1856,7 @@ pub fn run() {
             open_save_dir,
             pick_save_dir,
             check_for_updates,
+            download_and_install_update,
             check_system_permissions,
             request_system_permission,
             get_default_shortcuts,

@@ -102,10 +102,14 @@ export interface OcrEngineOption {
   cons: string;
 }
 
+export type ProxyMode = "system" | "direct" | "custom";
+
 export interface AppConfig {
   ai_enabled: boolean;
   ocr_mode_enabled?: boolean;
   ocr_engine?: string;
+  proxy_mode?: ProxyMode;
+  proxy_url?: string;
   clipboard_notify: boolean;
   clipboard_sound_enabled: boolean;
   clipboard_sound_name: string;

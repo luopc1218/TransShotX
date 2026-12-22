@@ -48,6 +48,7 @@ import {
   type AppConfig,
   type OcrEngineOption,
   type ProviderType,
+  type ProxyMode,
   type ShortcutsConfig,
   type ThemeMode,
   type UiLanguage,
@@ -71,6 +72,16 @@ interface UpdateCheckResult {
   latest_version: string;
   has_update: boolean;
   release_url: string | null;
+  download_url: string | null;
+  asset_name: string | null;
+  message: string;
+}
+
+interface UpdateDownloadProgress {
+  stage: string;
+  percent: number;
+  downloaded_mb: number;
+  total_mb: number;
   message: string;
 }
 
@@ -102,6 +113,9 @@ export const SettingsWindow: React.FC = () => {
   const [checkingPerm, setCheckingPerm] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [updatingApp, setUpdatingApp] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateDownloadProgress | null>(null);
+  const [updateError, setUpdateError] = useState("");
   const os = detectOs();
 
   useEffect(() => {
@@ -167,6 +181,7 @@ export const SettingsWindow: React.FC = () => {
 
     let disposed = false;
     let unsubProgress: (() => void) | null = null;
+    let unsubUpd: (() => void) | null = null;
     listen<{ stage: string; message: string; done: boolean; ok: boolean }>(
       "rapidocr-install-progress",
       (ev) => {
@@ -176,9 +191,16 @@ export const SettingsWindow: React.FC = () => {
       if (disposed) u();
       else unsubProgress = u;
     });
+    listen<UpdateDownloadProgress>("update-download-progress", (ev) => {
+      setUpdateProgress(ev.payload);
+    }).then((u) => {
+      if (disposed) u();
+      else unsubUpd = u;
+    });
     return () => {
       disposed = true;
       unsubProgress?.();
+      unsubUpd?.();
     };
     invoke<boolean>("get_autostart_enabled").then(setAutostart).catch(() => {});
     invoke<PermissionStatus>("check_system_permissions").then(setPermStatus).catch(() => {});
@@ -1030,7 +1052,64 @@ export const SettingsWindow: React.FC = () => {
                 </div>
               </div>
 
-              {/* Check for Updates */}
+              {/* Network Proxy Configuration */}
+              <div className="rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-4 space-y-3 shadow-xs">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <div className="p-2 rounded-xl bg-cyan-50 dark:bg-cyan-500/15 text-cyan-600 dark:text-cyan-400">
+                      <Globe className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                        {t("proxyTitle")}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        {t("proxyDesc")}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 shrink-0">
+                    {[
+                      { value: "system" as ProxyMode, label: t("proxySystem") },
+                      { value: "direct" as ProxyMode, label: t("proxyDirect") },
+                      { value: "custom" as ProxyMode, label: t("proxyCustom") },
+                    ].map((opt) => {
+                      const active = (config.proxy_mode || "system") === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => persistConfig({ ...config, proxy_mode: opt.value })}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition cursor-pointer ${
+                            active
+                              ? "bg-white dark:bg-slate-800 text-blue-600 dark:text-cyan-300 shadow-xs"
+                              : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {(config.proxy_mode || "system") === "custom" && (
+                  <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800/70">
+                    <input
+                      type="text"
+                      value={config.proxy_url || ""}
+                      onChange={(e) =>
+                        setConfig({ ...config, proxy_url: e.target.value })
+                      }
+                      onBlur={() => persistConfig(config)}
+                      placeholder={t("proxyPlaceholder")}
+                      className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus:border-blue-500 dark:focus:border-cyan-500 rounded-xl px-3 py-1.5 font-mono text-xs text-slate-800 dark:text-slate-200 placeholder-slate-400 dark:placeholder-slate-500 outline-none"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Check for Updates (1-Click Auto Update) */}
               <div className="rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-4 space-y-3 shadow-xs">
                 <div className="flex items-center justify-between gap-4">
                   <div className="flex items-center gap-3">
@@ -1039,44 +1118,103 @@ export const SettingsWindow: React.FC = () => {
                     </div>
                     <div>
                       <div className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                        版本与更新
+                        {t("updateTitle")}
                         <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
                           v{appVersion}
                         </span>
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        {updateInfo ? updateInfo.message : "检查 GitHub Releases 最新版本"}
+                        {updateInfo ? updateInfo.message : t("updateDesc")}
                       </div>
                     </div>
                   </div>
                   <button
-                    onClick={handleCheckUpdates}
-                    disabled={checkingUpdate}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer shrink-0"
+                    onClick={() => {
+                      setUpdateError("");
+                      setUpdateProgress(null);
+                      handleCheckUpdates();
+                    }}
+                    disabled={checkingUpdate || updatingApp}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer shrink-0"
                   >
                     {checkingUpdate ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
                       <RefreshCw className="w-3.5 h-3.5" />
                     )}
-                    检查更新
+                    {t("checkUpdate")}
                   </button>
                 </div>
 
-                {updateInfo?.has_update && updateInfo.release_url && (
-                  <div className="flex items-center justify-between pt-2 border-t border-slate-200/80 dark:border-slate-800 text-xs">
-                    <span className="text-blue-600 dark:text-cyan-400 font-medium">
-                      新版本 v{updateInfo.latest_version} 已发布
-                    </span>
-                    <a
-                      href={updateInfo.release_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 text-white hover:brightness-110"
-                    >
-                      前往下载
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
+                {updateInfo?.has_update && (
+                  <div className="pt-2.5 border-t border-slate-200/80 dark:border-slate-800 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-blue-600 dark:text-cyan-400 font-medium">
+                        {t("newVersionFound")} v{updateInfo.latest_version}
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {updateInfo.release_url && (
+                          <a
+                            href={updateInfo.release_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300"
+                          >
+                            {t("goDownload")}
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                        {updateInfo.download_url && updateInfo.asset_name && (
+                          <button
+                            type="button"
+                            disabled={updatingApp}
+                            onClick={async () => {
+                              if (updatingApp || !updateInfo.download_url || !updateInfo.asset_name) return;
+                              setUpdatingApp(true);
+                              setUpdateError("");
+                              try {
+                                await invoke("download_and_install_update", {
+                                  url: updateInfo.download_url,
+                                  assetName: updateInfo.asset_name,
+                                });
+                              } catch (err) {
+                                setUpdateError(String(err));
+                                setUpdatingApp(false);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-gradient-to-r from-blue-600 to-cyan-500 hover:brightness-110 disabled:opacity-50 text-white font-medium shadow-xs cursor-pointer"
+                          >
+                            {updatingApp && <Loader2 className="w-3 h-3 animate-spin" />}
+                            {updatingApp ? t("updatingBtn") : t("oneClickUpdate")}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {updateProgress && (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                          <span>{updateProgress.message}</span>
+                          {updateProgress.total_mb > 0 && (
+                            <span className="font-mono">
+                              {updateProgress.downloaded_mb.toFixed(1)} / {updateProgress.total_mb.toFixed(1)} MB
+                            </span>
+                          )}
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className="h-full bg-gradient-to-r from-blue-600 to-cyan-400 transition-all duration-150"
+                            style={{ width: `${Math.max(5, updateProgress.percent)}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {updateError && (
+                      <div className="text-[11px] text-red-500 dark:text-red-400">
+                        {updateError}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
