@@ -1303,6 +1303,33 @@ export const OverlayWindow: React.FC = () => {
         return;
       }
 
+      // Clicking outside the selection without dragging (< 4px) cancels selection cleanly
+      // and immediately restores crosshair + pixel color magnifier!
+      if (mode === "create" && (!selRef.current || selRef.current.w < 4 || selRef.current.h < 4)) {
+        selRef.current = null;
+        applySelectionToDom(null);
+        setToolbarSelection(null);
+        scheduleSyncBroadcast(false);
+        const pt = lastMouseGlobalRef.current;
+        const mon = monitorRef.current;
+        if (pt) {
+          const lx = pt.x - mon.log_x;
+          const ly = pt.y - mon.log_y;
+          if (lx >= 0 && lx < mon.log_w && ly >= 0 && ly < mon.log_h) {
+            if (crossHRef.current) {
+              crossHRef.current.style.display = "block";
+              crossHRef.current.style.transform = `translate3d(0, ${ly}px, 0)`;
+            }
+            if (crossVRef.current) {
+              crossVRef.current.style.display = "block";
+              crossVRef.current.style.transform = `translate3d(${lx}px, 0, 0)`;
+            }
+            updateMagnifierAt(lx, ly);
+          }
+        }
+        return;
+      }
+
       hideMagnifier();
       setToolbarSelection(selRef.current ? { ...selRef.current } : null);
       scheduleSyncBroadcast(false);
