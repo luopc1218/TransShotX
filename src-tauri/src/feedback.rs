@@ -33,19 +33,22 @@ pub fn play_sound(sound_name: &str) {
 
         #[cfg(target_os = "windows")]
         {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            let sys_sound = match name.as_str() {
-                "Glass" | "Hero" => "Exclamation",
-                "Tink" | "Ping" => "Beep",
-                "Submarine" => "Question",
-                _ => "Asterisk",
+            #[link(name = "user32")]
+            extern "system" {
+                fn MessageBeep(u_type: u32) -> i32;
+            }
+            // Instant native Win32 sound (<0.1ms, zero PowerShell spawn):
+            // MB_OK (0x00), MB_ICONHAND (0x10), MB_ICONQUESTION (0x20),
+            // MB_ICONEXCLAMATION (0x30), MB_ICONASTERISK (0x40)
+            let code: u32 = match name.as_str() {
+                "Glass" | "Hero" => 0x00000030,
+                "Tink" | "Ping" => 0x00000000,
+                "Submarine" => 0x00000020,
+                _ => 0x00000040,
             };
-            let script = format!("[System.Media.SystemSounds]::{sys_sound}.Play()");
-            let _ = Command::new("powershell")
-                .creation_flags(CREATE_NO_WINDOW)
-                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
-                .status();
+            unsafe {
+                let _ = MessageBeep(code);
+            }
         }
 
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]

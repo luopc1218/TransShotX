@@ -770,11 +770,38 @@ pub fn open_scroll_hud_window(
 ) -> Result<(), String> {
     let hud_w = 520.0;
     let hud_h = 56.0;
-    let hud_x = (gx + (gw - hud_w) / 2.0).max(16.0);
-    let hud_y = if gy + gh + hud_h + 24.0 < 1000.0 {
+
+    // Resolve actual logical bounds of the monitor containing the capture region (multi-monitor & 2K/4K safe)
+    let cx = gx + gw / 2.0;
+    let cy = gy + gh / 2.0;
+    let (mon_x, mon_y, mon_w, mon_h) = app
+        .available_monitors()
+        .ok()
+        .and_then(|mons| {
+            mons.into_iter()
+                .map(|m| {
+                    let sf = m.scale_factor().max(1.0);
+                    (
+                        m.position().x as f64 / sf,
+                        m.position().y as f64 / sf,
+                        m.size().width as f64 / sf,
+                        m.size().height as f64 / sf,
+                    )
+                })
+                .find(|&(mx, my, mw, mh)| cx >= mx && cx < mx + mw && cy >= my && cy < my + mh)
+        })
+        .unwrap_or((0.0, 0.0, 1440.0, 900.0));
+
+    let hud_x = (gx + (gw - hud_w) / 2.0)
+        .max(mon_x + 16.0)
+        .min((mon_x + mon_w - hud_w - 16.0).max(mon_x + 16.0));
+    let safe_bottom = mon_y + mon_h - 84.0;
+    let hud_y = if gy + gh + hud_h + 16.0 <= safe_bottom {
         gy + gh + 12.0
+    } else if gy - hud_h - 16.0 >= mon_y + 36.0 {
+        gy - hud_h - 12.0
     } else {
-        (gy - hud_h - 12.0).max(36.0)
+        (safe_bottom - hud_h).max(mon_y + 36.0)
     };
 
     if let Some(win) = app.get_webview_window("scroll-hud") {

@@ -1,11 +1,60 @@
 use crate::capture::{CaptureStore, GlobalRect};
-use image::{Rgba, RgbaImage};
+use image::RgbaImage;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
 
 const MAX_STITCHED_HEIGHT: u32 = 24_000;
+
+/// Growable row-major RGBA buffer so vertical stitching is O(1) amortized `memcpy`
+/// instead of reallocating and pixel-copying the entire tall image on every frame.
+pub struct StitchedBuffer {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,
+}
+
+impl StitchedBuffer {
+    fn from_image(img: &RgbaImage) -> Self {
+        Self {
+            width: img.width(),
+            height: img.height(),
+            data: img.as_raw().clone(),
+        }
+    }
+
+    fn append_stitched(&mut self, last_frame_h: u32, curr: &RgbaImage, cut_prev_y: u32, cut_curr_y: u32) {
+        if curr.width() != self.width {
+            return;
+        }
+        let row_bytes = (self.width as usize) * 4;
+        let base_keep_h = self
+            .height
+            .saturating_sub(last_frame_h)
+            .saturating_add(cut_prev_y)
+            .min(self.height);
+        let max_append = MAX_STITCHED_HEIGHT.saturating_sub(base_keep_h);
+        let append_h = curr.height().saturating_sub(cut_curr_y).min(max_append);
+        if append_h == 0 {
+            return;
+        }
+
+        // Truncate trailing overlap rows in-place and memcpy only the new bottom strip
+        self.data.truncate((base_keep_h as usize) * row_bytes);
+        let src_start = (cut_curr_y as usize) * row_bytes;
+        let src_end = ((cut_curr_y + append_h) as usize) * row_bytes;
+        let curr_raw = curr.as_raw();
+        if src_end <= curr_raw.len() {
+            self.data.extend_from_slice(&curr_raw[src_start..src_end]);
+            self.height = base_keep_h + append_h;
+        }
+    }
+
+    fn into_image(self) -> Option<RgbaImage> {
+        RgbaImage::from_raw(self.width, self.height, self.data)
+    }
+}
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ScrollProgressEvent {
@@ -16,7 +65,7 @@ pub struct ScrollProgressEvent {
 
 pub struct ScrollCaptureState {
     pub active: Arc<AtomicBool>,
-    pub stitched: Arc<Mutex<Option<RgbaImage>>>,
+    pub stitched: Arc<Mutex<Option<StitchedBuffer>>>,
     pub frames: Arc<AtomicU32>,
 }
 
@@ -192,42 +241,6 @@ fn find_stitch_seam(prev: &RgbaImage, curr: &RgbaImage) -> Option<(u32, u32)> {
     Some((cut_prev_y, cut_curr_y))
 }
 
-fn stitch_vertical(
-    stitched: &RgbaImage,
-    last_frame_h: u32,
-    curr: &RgbaImage,
-    cut_prev_y: u32,
-    cut_curr_y: u32,
-) -> RgbaImage {
-    let w = stitched.width().min(curr.width());
-    // `cut_prev_y` is relative to the top of `last_frame`, which starts at `stitched.height() - last_frame_h`
-    let base_keep_h = stitched
-        .height()
-        .saturating_sub(last_frame_h)
-        .saturating_add(cut_prev_y);
-    let append_h = curr.height().saturating_sub(cut_curr_y);
-    let new_h = (base_keep_h + append_h).min(MAX_STITCHED_HEIGHT);
-
-    let mut out = RgbaImage::from_pixel(w, new_h, Rgba([255, 255, 255, 255]));
-    let copy_base_h = base_keep_h.min(stitched.height()).min(new_h);
-    for y in 0..copy_base_h {
-        for x in 0..w {
-            out.put_pixel(x, y, *stitched.get_pixel(x, y));
-        }
-    }
-    for dy in 0..append_h {
-        let dst_y = base_keep_h + dy;
-        let src_y = cut_curr_y + dy;
-        if dst_y >= new_h || src_y >= curr.height() {
-            break;
-        }
-        for x in 0..w {
-            out.put_pixel(x, dst_y, *curr.get_pixel(x, src_y));
-        }
-    }
-    out
-}
-
 /// Start live background scrolling capture & real-time overlap stitching for the selected global region.
 pub fn start_scroll_loop(
     app: AppHandle,
@@ -239,66 +252,60 @@ pub fn start_scroll_loop(
     *state.stitched.lock() = None;
 
     std::thread::spawn(move || {
-        // Give the overlay window ~120ms to hide cleanly before capturing frame #1
-        std::thread::sleep(std::time::Duration::from_millis(120));
+        // Give the overlay window ~100ms to settle into scroll-mask mode before capturing frame #1
+        std::thread::sleep(std::time::Duration::from_millis(100));
 
         let local_store = CaptureStore::default();
         let mut last_frame: Option<RgbaImage> = None;
 
         while state.active.load(Ordering::SeqCst) {
-            if let Ok(_) = local_store.capture_all_screens() {
-                if let Ok(pinned) = local_store.crop_global_region(region.x, region.y, region.w, region.h, None) {
-                    local_store.remove_pinned(&pinned.id);
-                    let frame = pinned.rgba;
-                    if !state.active.load(Ordering::SeqCst) {
-                        break;
-                    }
+            if let Ok(frame) = local_store.capture_region_fast(region.x, region.y, region.w, region.h) {
+                if !state.active.load(Ordering::SeqCst) {
+                    break;
+                }
 
-                    match &last_frame {
-                        None => {
-                            let w = frame.width();
-                            let h = frame.height();
-                            *state.stitched.lock() = Some(frame.clone());
-                            last_frame = Some(frame);
-                            state.frames.store(1, Ordering::SeqCst);
-                            let _ = app.emit_to(
-                                "scroll-hud",
-                                "scroll-capture-progress",
-                                ScrollProgressEvent {
-                                    width: w,
-                                    height: h,
-                                    frames: 1,
-                                },
-                            );
-                        }
-                        Some(prev) => {
-                            if !frames_nearly_identical(prev, &frame) {
-                                if let Some((cut_prev_y, cut_curr_y)) = find_stitch_seam(prev, &frame) {
-                                    let mut guard = state.stitched.lock();
-                                    if let Some(ref cur_stitched) = *guard {
-                                        if cur_stitched.height() < MAX_STITCHED_HEIGHT {
-                                            let next_stitched = stitch_vertical(
-                                                cur_stitched,
-                                                prev.height(),
-                                                &frame,
-                                                cut_prev_y,
-                                                cut_curr_y,
-                                            );
-                                            let w = next_stitched.width();
-                                            let h = next_stitched.height();
-                                            *guard = Some(next_stitched);
-                                            let f = state.frames.fetch_add(1, Ordering::SeqCst) + 1;
-                                            let _ = app.emit_to(
-                                                "scroll-hud",
-                                                "scroll-capture-progress",
-                                                ScrollProgressEvent {
-                                                    width: w,
-                                                    height: h,
-                                                    frames: f,
-                                                },
-                                            );
-                                            last_frame = Some(frame);
-                                        }
+                match &last_frame {
+                    None => {
+                        let w = frame.width();
+                        let h = frame.height();
+                        *state.stitched.lock() = Some(StitchedBuffer::from_image(&frame));
+                        last_frame = Some(frame);
+                        state.frames.store(1, Ordering::SeqCst);
+                        let _ = app.emit_to(
+                            "scroll-hud",
+                            "scroll-capture-progress",
+                            ScrollProgressEvent {
+                                width: w,
+                                height: h,
+                                frames: 1,
+                            },
+                        );
+                    }
+                    Some(prev) => {
+                        if !frames_nearly_identical(prev, &frame) {
+                            if let Some((cut_prev_y, cut_curr_y)) = find_stitch_seam(prev, &frame) {
+                                let mut guard = state.stitched.lock();
+                                if let Some(ref mut cur_stitched) = *guard {
+                                    if cur_stitched.height < MAX_STITCHED_HEIGHT {
+                                        cur_stitched.append_stitched(
+                                            prev.height(),
+                                            &frame,
+                                            cut_prev_y,
+                                            cut_curr_y,
+                                        );
+                                        let w = cur_stitched.width;
+                                        let h = cur_stitched.height;
+                                        let f = state.frames.fetch_add(1, Ordering::SeqCst) + 1;
+                                        let _ = app.emit_to(
+                                            "scroll-hud",
+                                            "scroll-capture-progress",
+                                            ScrollProgressEvent {
+                                                width: w,
+                                                height: h,
+                                                frames: f,
+                                            },
+                                        );
+                                        last_frame = Some(frame);
                                     }
                                 }
                             }
@@ -307,7 +314,7 @@ pub fn start_scroll_loop(
                 }
             }
 
-            std::thread::sleep(std::time::Duration::from_millis(140));
+            std::thread::sleep(std::time::Duration::from_millis(120));
         }
     });
 }
@@ -315,7 +322,7 @@ pub fn start_scroll_loop(
 #[derive(Clone)]
 pub struct ScrollCaptureStateHandles {
     pub active: Arc<AtomicBool>,
-    pub stitched: Arc<Mutex<Option<RgbaImage>>>,
+    pub stitched: Arc<Mutex<Option<StitchedBuffer>>>,
     pub frames: Arc<AtomicU32>,
 }
 
@@ -330,7 +337,7 @@ impl ScrollCaptureState {
 
     pub fn stop_and_take(&self) -> Option<RgbaImage> {
         self.active.store(false, Ordering::SeqCst);
-        self.stitched.lock().take()
+        self.stitched.lock().take().and_then(|b| b.into_image())
     }
 
     pub fn cancel(&self) {
