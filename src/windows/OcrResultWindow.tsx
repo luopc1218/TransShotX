@@ -92,32 +92,21 @@ export const OcrResultWindow: React.FC = () => {
   };
 
   return (
-    <div className="w-screen h-screen flex flex-col overflow-hidden rounded-2xl glass-panel shadow-2xl border border-slate-200/80 dark:border-slate-700/70 text-slate-900 dark:text-slate-100">
-      {/* Frameless Top Bar */}
+    <div
+      className={`w-screen h-screen flex flex-col overflow-hidden text-slate-900 dark:text-slate-100 ${
+        isMac
+          ? "bg-white dark:bg-slate-950"
+          : "rounded-2xl glass-panel shadow-2xl border border-slate-200/80 dark:border-slate-700/70"
+      }`}
+    >
+      {/* Top Bar (macOS uses native TitleBarStyle::Overlay traffic lights) */}
       <div
         data-tauri-drag-region
-        className="h-11 px-3.5 flex items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80 bg-white/85 dark:bg-slate-950/75 shrink-0 cursor-grab active:cursor-grabbing"
+        className={`flex items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80 bg-white/85 dark:bg-slate-950/75 shrink-0 cursor-grab active:cursor-grabbing ${
+          isMac ? "h-10 pl-[78px] pr-3" : "h-11 px-3.5"
+        }`}
       >
         <div data-tauri-drag-region className="flex items-center gap-2">
-          {isMac && (
-            <div className="flex items-center gap-1.5 mr-1">
-              <button
-                title="关闭 (Esc)"
-                onClick={() => getCurrentWindow().hide()}
-                className="w-3 h-3 rounded-full bg-[#FF5F57] hover:brightness-90 border border-black/10 transition cursor-pointer"
-              />
-              <button
-                title="最小化"
-                onClick={() => getCurrentWindow().minimize()}
-                className="w-3 h-3 rounded-full bg-[#FEBC2E] hover:brightness-90 border border-black/10 transition cursor-pointer"
-              />
-              <button
-                title="最大化 / 还原"
-                onClick={() => getCurrentWindow().toggleMaximize()}
-                className="w-3 h-3 rounded-full bg-[#28C840] hover:brightness-90 border border-black/10 transition cursor-pointer"
-              />
-            </div>
-          )}
           <ScanText className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           <span className="text-xs font-semibold">{t("ocrResultTitle")}</span>
           <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-medium">

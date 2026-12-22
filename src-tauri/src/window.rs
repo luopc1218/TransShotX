@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[cfg(target_os = "macos")]
-use tauri::{LogicalPosition, LogicalSize, TitleBarStyle};
+use tauri::{ActivationPolicy, LogicalPosition, LogicalSize, TitleBarStyle};
 #[cfg(not(target_os = "macos"))]
 use tauri::{PhysicalPosition, PhysicalSize};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -173,6 +173,34 @@ pub fn elevate_macos_window_level(win: &tauri::WebviewWindow, level: isize) {
 
 #[cfg(not(target_os = "macos"))]
 pub fn elevate_macos_window_level(_win: &tauri::WebviewWindow, _level: isize) {}
+
+/// Dynamic macOS ActivationPolicy (CleanShot X / Raycast / Bob pattern):
+/// - Regular while any main/feature window (settings, pin, quick-chat, quick-translate, ocr-result)
+///   is visible so macOS Mission Control, Stage Manager, Cmd+Tab, and Window Tiling recognize it.
+/// - Accessory as soon as all feature windows are hidden/closed so it stays a pure menu-bar app.
+pub fn sync_macos_activation_policy(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        let has_feature_win = app.webview_windows().iter().any(|(label, win)| {
+            let is_feature = label == "settings"
+                || label == "quick-translate"
+                || label == "quick-chat"
+                || label == "ocr-result"
+                || label.starts_with("pin-");
+            is_feature && win.is_visible().unwrap_or(false)
+        });
+        let policy = if has_feature_win {
+            ActivationPolicy::Regular
+        } else {
+            ActivationPolicy::Accessory
+        };
+        let _ = app.set_activation_policy(policy);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+    }
+}
 
 pub fn activate_macos_overlay_window(win: &tauri::WebviewWindow) {
     configure_macos_overlay_window(win, true);
@@ -461,10 +489,8 @@ pub fn open_pin_window(
     };
     let win_h = (base_h + 84.0).clamp(380.0, 740.0);
 
-    let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+    let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
         .title("TransShotX")
-        .decorations(false)
-        .transparent(true)
         .always_on_top(false)
         .skip_taskbar(false)
         .resizable(true)
@@ -474,10 +500,24 @@ pub fn open_pin_window(
         .center()
         .focused(true);
 
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .decorations(true)
+            .title_bar_style(TitleBarStyle::Overlay)
+            .hidden_title(true);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.decorations(false).transparent(true);
+    }
+
     let win = builder
         .build()
         .map_err(|e| format!("Failed to open pin window: {e}"))?;
 
+    sync_macos_activation_policy(app);
     let _ = win.maximize();
     let _ = win.set_focus();
     let _ = no_activate;
@@ -568,29 +608,42 @@ pub fn toggle_quick_translate_window(app: &AppHandle) -> Result<(), String> {
             let _ = win.show();
             let _ = win.set_focus();
         }
+        sync_macos_activation_policy(app);
         return Ok(());
     }
 
-    let builder = WebviewWindowBuilder::new(
+    let mut builder = WebviewWindowBuilder::new(
         app,
         "quick-translate",
         WebviewUrl::App("/?window=quick-translate".into()),
     )
     .title("TransShotX")
-    .decorations(false)
-    .transparent(true)
     .always_on_top(false)
-    .skip_taskbar(true)
+    .skip_taskbar(false)
     .resizable(true)
     .inner_size(700.0, 560.0)
     .min_inner_size(520.0, 360.0)
     .center()
     .focused(true);
 
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .decorations(true)
+            .title_bar_style(TitleBarStyle::Overlay)
+            .hidden_title(true);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.decorations(false).transparent(true);
+    }
+
     let win = builder
         .build()
         .map_err(|e| format!("Failed to open quick-translate window: {e}"))?;
 
+    sync_macos_activation_policy(app);
     let _ = win.set_focus();
     Ok(())
 }
@@ -665,28 +718,43 @@ pub fn open_ocr_result_window(app: &AppHandle) -> Result<(), String> {
         let _ = app.emit_to("ocr-result", "ocr-result-refresh", ());
         let _ = win.center();
         let _ = win.show();
+        sync_macos_activation_policy(app);
         let _ = win.set_focus();
         return Ok(());
     }
 
-    let win = WebviewWindowBuilder::new(
+    let mut builder = WebviewWindowBuilder::new(
         app,
         "ocr-result",
         WebviewUrl::App("/?window=ocr-result".into()),
     )
     .title("TransShotX OCR")
-    .decorations(false)
-    .transparent(true)
     .always_on_top(false)
-    .skip_taskbar(true)
+    .skip_taskbar(false)
     .resizable(true)
     .inner_size(560.0, 420.0)
     .min_inner_size(400.0, 260.0)
     .center()
-    .focused(true)
-    .build()
-    .map_err(|e| format!("Failed to open OCR window: {e}"))?;
+    .focused(true);
 
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .decorations(true)
+            .title_bar_style(TitleBarStyle::Overlay)
+            .hidden_title(true);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.decorations(false).transparent(true);
+    }
+
+    let win = builder
+        .build()
+        .map_err(|e| format!("Failed to open OCR window: {e}"))?;
+
+    sync_macos_activation_policy(app);
     let _ = win.set_focus();
     Ok(())
 }
@@ -700,6 +768,7 @@ pub fn toggle_quick_chat_window(app: &AppHandle) -> Result<(), String> {
             let _ = win.show();
             let _ = win.set_focus();
         }
+        sync_macos_activation_policy(app);
         return Ok(());
     }
 
@@ -734,6 +803,7 @@ pub fn toggle_quick_chat_window(app: &AppHandle) -> Result<(), String> {
         .build()
         .map_err(|e| format!("Failed to open quick-chat window: {e}"))?;
 
+    sync_macos_activation_policy(app);
     let _ = win.set_focus();
     Ok(())
 }
@@ -742,6 +812,7 @@ pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("settings") {
         let _ = win.show();
         let _ = win.unminimize();
+        sync_macos_activation_policy(app);
         let _ = win.set_focus();
         return Ok(());
     }
@@ -757,6 +828,7 @@ pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
         .build()
         .map_err(|e| format!("Failed to open settings window: {e}"))?;
 
+    sync_macos_activation_policy(app);
     let _ = win.set_focus();
     Ok(())
 }

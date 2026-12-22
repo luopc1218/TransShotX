@@ -596,33 +596,23 @@ export const PinWindow: React.FC<Props> = ({ imageId, autoTranslate }) => {
   };
 
   return (
-    <div className="w-screen h-screen flex flex-col overflow-hidden rounded-xl glass-panel shadow-2xl border border-slate-200/80 dark:border-slate-700/70 text-slate-900 dark:text-slate-100">
-      {/* Frameless Unified Header */}
+    <div
+      className={`w-screen h-screen flex flex-col overflow-hidden text-slate-900 dark:text-slate-100 ${
+        isMac
+          ? "bg-white dark:bg-slate-950"
+          : "rounded-xl glass-panel shadow-2xl border border-slate-200/80 dark:border-slate-700/70"
+      }`}
+    >
+      {/* Unified Header (macOS uses native TitleBarStyle::Overlay traffic lights) */}
       <div
         data-tauri-drag-region
-        className="relative h-11 px-3.5 flex items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80 bg-white/85 dark:bg-slate-950/75 shrink-0 cursor-grab active:cursor-grabbing"
+        className={`relative flex items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80 bg-white/85 dark:bg-slate-950/75 shrink-0 cursor-grab active:cursor-grabbing ${
+          isMac ? "h-10 pl-[78px] pr-3" : "h-11 px-3.5"
+        }`}
       >
-        {/* Left: OS Controls (macOS) + Brand & Size */}
+        {/* Left: Brand & Size */}
         <div data-tauri-drag-region className="flex items-center gap-2 text-xs z-10">
-          {isMac ? (
-            <div className="flex items-center gap-1.5 mr-1.5">
-              <button
-                title="关闭窗口"
-                onClick={handleClose}
-                className="w-3 h-3 rounded-full bg-[#FF5F57] hover:brightness-90 border border-black/10 transition cursor-pointer"
-              />
-              <button
-                title="最小化"
-                onClick={() => getCurrentWindow().minimize()}
-                className="w-3 h-3 rounded-full bg-[#FEBC2E] hover:brightness-90 border border-black/10 transition cursor-pointer"
-              />
-              <button
-                title="最大化 / 还原"
-                onClick={() => getCurrentWindow().toggleMaximize()}
-                className="w-3 h-3 rounded-full bg-[#28C840] hover:brightness-90 border border-black/10 transition cursor-pointer"
-              />
-            </div>
-          ) : (
+          {!isMac && (
             <span className="h-2.5 w-2.5 rounded-full bg-gradient-to-tr from-blue-600 to-cyan-400 shadow-sm" />
           )}
           <span className="font-semibold tracking-tight text-slate-900 dark:text-white leading-none">

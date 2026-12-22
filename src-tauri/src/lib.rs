@@ -710,11 +710,7 @@ fn get_config(state: State<AppState>) -> AppConfig {
 }
 
 fn apply_visibility_preferences(app: &AppHandle, show_in_tray: bool) {
-    // Always run as a pure menu-bar / background utility on macOS (never in Dock)
-    #[cfg(target_os = "macos")]
-    {
-        let _ = app.set_activation_policy(ActivationPolicy::Accessory);
-    }
+    window::sync_macos_activation_policy(app);
 
     if let Some(tray) = app.tray_by_id("main-tray") {
         let _ = tray.set_visible(show_in_tray);
@@ -1556,6 +1552,7 @@ pub fn run() {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = win.hide();
+                    window::sync_macos_activation_policy(win.app_handle());
                 }
             } else if label.starts_with("pin-") || label.starts_with("sticky-") {
                 if let WindowEvent::Destroyed = event {
@@ -1565,6 +1562,7 @@ pub fn run() {
                     let state = win.state::<AppState>();
                     let mut map = state.capture.pinned_images.lock();
                     map.retain(|k, _| !k.starts_with(prefix));
+                    window::sync_macos_activation_policy(win.app_handle());
                 }
             }
         })
