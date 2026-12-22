@@ -148,6 +148,7 @@ export const OverlayWindow: React.FC = () => {
 
   // Low-frequency React state ONLY for toolbar visibility and tool buttons
   const [toolbarSelection, setToolbarSelection] = useState<GlobalRect | null>(null);
+  const [scrollMaskMode, setScrollMaskMode] = useState(false);
   const [activeTool, setActiveTool] = useState<ToolType>("select");
   const [strokeSize, setStrokeSize] = useState<number>(4);
   const [strokeColor, setStrokeColor] = useState<string>("#ef4444");
@@ -505,6 +506,7 @@ export const OverlayWindow: React.FC = () => {
     setAnnoCount(0);
     setSubmitting(false);
     setToolbarSelection(null);
+    setScrollMaskMode(false);
   }, [applySelectionToDom, renderAnnotationsCanvas]);
 
   const resetOverlay = useCallback(
@@ -541,6 +543,7 @@ export const OverlayWindow: React.FC = () => {
       setActiveTool("select");
       setAnnoCount(0);
       setSubmitting(false);
+      setScrollMaskMode(false);
       setToolbarSelection(info.initial_selection ?? null);
 
       hideCrosshair();
@@ -769,6 +772,30 @@ export const OverlayWindow: React.FC = () => {
     register(
       listen("overlay-close", () => {
         clearBeforeHide();
+      })
+    );
+
+    register(
+      listen<GlobalRect>("overlay-scroll-mode", (event) => {
+        const rect = event.payload;
+        dragModeRef.current = "none";
+        remoteDraggingRef.current = false;
+        annotationsRef.current = [];
+        currentAnnoRef.current = null;
+        selRef.current = rect;
+        hideCrosshair();
+        hideMagnifier();
+        applySelectionToDom(rect);
+        renderAnnotationsCanvas();
+        if (badgeRef.current) {
+          badgeRef.current.style.display = "none";
+        }
+        if (maskGroupRef.current) {
+          maskGroupRef.current.style.transition = "none";
+          maskGroupRef.current.style.opacity = "1";
+        }
+        setToolbarSelection(null);
+        setScrollMaskMode(true);
       })
     );
 
@@ -1377,8 +1404,8 @@ export const OverlayWindow: React.FC = () => {
         invoke("cancel_overlay");
       }}
     >
-      {/* 1/255 alpha hit-test layer so macOS transparent NSWindow captures 100% of mouse events */}
-      <div className="fixed inset-0 bg-black/[0.005]" />
+      {/* 1/255 alpha hit-test layer so macOS transparent NSWindow captures 100% of mouse events (hidden in scroll-mask mode so capture hole is 100% pure transparent) */}
+      {!scrollMaskMode && <div className="fixed inset-0 bg-black/[0.005]" />}
 
       {/* GPU-composited dim masks with 150ms smooth fade-in (either full screen OR 4 surrounding strips) */}
       <div
@@ -1393,15 +1420,23 @@ export const OverlayWindow: React.FC = () => {
         <div ref={maskRightRef} className="pointer-events-none fixed bg-slate-950/42 hidden" />
       </div>
 
-      {/* GPU-composited selection border + 4 corner handles */}
+      {/* GPU-composited selection border + 4 corner handles (in scroll-mask mode, outline sits strictly outside capture rect so 0 pixels inside are touched) */}
       <div
         ref={selBoxRef}
-        className="pointer-events-none fixed top-0 left-0 border-[1.5px] border-sky-400 hidden will-change-transform"
+        className={`pointer-events-none fixed top-0 left-0 hidden will-change-transform ${
+          scrollMaskMode
+            ? "border-0 outline-2 outline-offset-[1px] outline-sky-400/95"
+            : "border-[1.5px] border-sky-400"
+        }`}
       >
-        <span className="absolute -top-1 -left-1 w-2 h-2 rounded-full bg-white border border-sky-600" />
-        <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-white border border-sky-600" />
-        <span className="absolute -bottom-1 -left-1 w-2 h-2 rounded-full bg-white border border-sky-600" />
-        <span className="absolute -bottom-1 -right-1 w-2 h-2 rounded-full bg-white border border-sky-600" />
+        {!scrollMaskMode && (
+          <>
+            <span className="absolute -top-1 -left-1 w-2 h-2 rounded-full bg-white border border-sky-600" />
+            <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-white border border-sky-600" />
+            <span className="absolute -bottom-1 -left-1 w-2 h-2 rounded-full bg-white border border-sky-600" />
+            <span className="absolute -bottom-1 -right-1 w-2 h-2 rounded-full bg-white border border-sky-600" />
+          </>
+        )}
       </div>
 
       {/* GPU-composited crosshair lines before selection */}

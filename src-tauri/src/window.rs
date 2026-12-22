@@ -90,6 +90,38 @@ pub fn configure_macos_overlay_window(win: &tauri::WebviewWindow, activate_app: 
     }
 }
 
+#[cfg(target_os = "macos")]
+pub fn elevate_macos_window_level(win: &tauri::WebviewWindow, level: isize) {
+    use std::ffi::{c_char, c_void};
+
+    #[link(name = "objc")]
+    extern "C" {
+        fn sel_registerName(name: *const c_char) -> *mut c_void;
+        fn objc_msgSend();
+    }
+
+    let win_clone = win.clone();
+    let _ = win.run_on_main_thread(move || unsafe {
+        type MsgSendIsize = unsafe extern "C" fn(*mut c_void, *mut c_void, isize);
+        type MsgSendUsize = unsafe extern "C" fn(*mut c_void, *mut c_void, usize);
+        let send_isize: MsgSendIsize = std::mem::transmute(objc_msgSend as *const ());
+        let send_usize: MsgSendUsize = std::mem::transmute(objc_msgSend as *const ());
+        if let Ok(ns_win) = win_clone.ns_window() {
+            let ns_win = ns_win as *mut c_void;
+            if !ns_win.is_null() {
+                let level_sel = sel_registerName(b"setLevel:\0".as_ptr() as *const c_char);
+                send_isize(ns_win, level_sel, level);
+                let behavior_sel =
+                    sel_registerName(b"setCollectionBehavior:\0".as_ptr() as *const c_char);
+                send_usize(ns_win, behavior_sel, (1 << 0) | (1 << 4) | (1 << 8));
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn elevate_macos_window_level(_win: &tauri::WebviewWindow, _level: isize) {}
+
 pub fn activate_macos_overlay_window(win: &tauri::WebviewWindow) {
     configure_macos_overlay_window(win, true);
 }
@@ -247,6 +279,7 @@ pub fn show_all_overlay_windows(
             .build()
             .map_err(|e| format!("Failed to open overlay-{idx}: {e}"))?;
             bounds_cache.insert(label.clone(), target_bounds);
+            let _ = win.set_ignore_cursor_events(false);
             let _ = app.emit_to(&label, "overlay-open", &info);
             let _ = win.show();
             configure_macos_overlay_window(&win, idx == clamped_active);
@@ -259,10 +292,29 @@ pub fn show_all_overlay_windows(
     Ok(session_id)
 }
 
+/// Keep the dim mask around the selected capture region during scrolling capture,
+/// while making every overlay window 100% click-through so mouse wheel / trackpad
+/// scrolling passes directly to the target window underneath.
+pub fn enter_scroll_mask_mode(app: &AppHandle, gx: f64, gy: f64, gw: f64, gh: f64) {
+    let rect = GlobalRect {
+        x: gx,
+        y: gy,
+        w: gw,
+        h: gh,
+    };
+    let _ = app.emit("overlay-scroll-mode", &rect);
+    for (label, win) in app.webview_windows() {
+        if label.starts_with("overlay-") {
+            let _ = win.set_ignore_cursor_events(true);
+        }
+    }
+}
+
 pub fn hide_all_overlay_windows(app: &AppHandle) {
     let _ = app.emit("overlay-close", ());
     for (label, win) in app.webview_windows() {
         if label.starts_with("overlay-") {
+            let _ = win.set_ignore_cursor_events(false);
             let _ = win.hide();
         }
     }
@@ -624,11 +676,13 @@ pub fn open_scroll_hud_window(
             ));
         }
         let _ = app.emit_to("scroll-hud", "scroll-hud-reset", ());
+        let _ = win.set_always_on_top(true);
         let _ = win.show();
+        elevate_macos_window_level(&win, 1001);
         return Ok(());
     }
 
-    let _win = WebviewWindowBuilder::new(
+    let win = WebviewWindowBuilder::new(
         app,
         "scroll-hud",
         WebviewUrl::App("/?window=scroll-hud".into()),
@@ -646,6 +700,7 @@ pub fn open_scroll_hud_window(
     .build()
     .map_err(|e| format!("Failed to open scroll HUD: {e}"))?;
 
+    elevate_macos_window_level(&win, 1001);
     Ok(())
 }
 

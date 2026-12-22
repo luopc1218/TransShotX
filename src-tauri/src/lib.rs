@@ -866,7 +866,7 @@ fn start_scroll_capture(
     gh: f64,
 ) -> Result<(), String> {
     state.overlay_active.store(false, Ordering::SeqCst);
-    window::hide_all_overlay_windows(&app);
+    window::enter_scroll_mask_mode(&app, gx, gy, gw, gh);
     window::open_scroll_hud_window(&app, gx, gy, gw, gh)?;
     let region = GlobalRect {
         x: gx,
@@ -882,6 +882,7 @@ fn start_scroll_capture(
 async fn finish_scroll_capture(app: AppHandle, action: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         window::close_scroll_hud_window(&app);
+        window::hide_all_overlay_windows(&app);
         let state = app.state::<AppState>();
         let Some(rgba) = state.scroll_capture.stop_and_take() else {
             return Err("未采集到滚动截图画面".into());
@@ -919,6 +920,7 @@ async fn finish_scroll_capture(app: AppHandle, action: String) -> Result<(), Str
 fn cancel_scroll_capture(app: AppHandle, state: State<AppState>) {
     state.scroll_capture.cancel();
     window::close_scroll_hud_window(&app);
+    window::hide_all_overlay_windows(&app);
 }
 
 #[tauri::command]
