@@ -1504,7 +1504,10 @@ pub fn run() {
             // - Autostart at login (--autostart): stay silent in menu bar / system tray
             // - User manually opens .app / .exe (or permissions missing): show main Settings window
             let launched_by_autostart = std::env::args().any(|a| a == "--autostart");
-            if !launched_by_autostart || !permissions::check_permissions().all_granted {
+            if !launched_by_autostart
+                || !initial_config.onboarding_completed
+                || !permissions::check_permissions().all_granted
+            {
                 let _ = window::open_settings_window(app.handle());
             }
             Ok(())

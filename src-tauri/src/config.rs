@@ -177,6 +177,8 @@ pub struct AppConfig {
     pub save_dir: String,
     #[serde(default = "default_ui_language")]
     pub ui_language: String,
+    #[serde(default)]
+    pub onboarding_completed: bool,
     pub active_profile_id: String,
     #[serde(default)]
     pub active_image_profile_id: String,
@@ -205,6 +207,7 @@ impl Default for AppConfig {
             show_in_tray: true,
             save_dir: String::new(),
             ui_language: default_ui_language(),
+            onboarding_completed: false,
             active_profile_id: String::new(),
             active_image_profile_id: String::new(),
             profiles: Vec::new(),

@@ -99,6 +99,7 @@ export interface AppConfig {
   show_in_tray?: boolean;
   save_dir?: string;
   ui_language?: UiLanguage;
+  onboarding_completed?: boolean;
   active_profile_id: string;
   active_image_profile_id: string;
   profiles: AiProfile[];
