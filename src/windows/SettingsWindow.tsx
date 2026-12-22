@@ -599,80 +599,45 @@ export const SettingsWindow: React.FC = () => {
                 </button>
               </div>
 
-              {/* Dock / Menu Bar (macOS) or Taskbar / System Tray (Windows/Linux) Visibility */}
-              <div className="rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-4 space-y-3.5 shadow-xs">
-                <div className="flex items-center justify-between gap-4">
-                  <div className="flex items-center gap-3">
-                    <div className="p-2 rounded-xl bg-violet-50 dark:bg-violet-500/15 text-violet-600 dark:text-violet-400">
-                      <AppWindow className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                        {os === "macos" ? "在程序坞 (Dock) 中显示" : "在任务栏中显示"}
-                      </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        {os === "macos"
-                          ? "关闭后仅作为顶部菜单栏应用运行"
-                          : "关闭后隐藏任务栏图标，仅保留系统托盘"}
-                      </div>
-                    </div>
+              {/* Menu Bar (macOS) / System Tray (Windows & Linux) Visibility */}
+              <div className="rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-4 flex items-center justify-between gap-4 shadow-xs">
+                <div className="flex items-center gap-3">
+                  <div className="p-2 rounded-xl bg-violet-50 dark:bg-violet-500/15 text-violet-600 dark:text-violet-400">
+                    <AppWindow className="w-4 h-4" />
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={config.show_in_dock ?? true}
-                    onClick={() => {
-                      const nextDock = !(config.show_in_dock ?? true);
-                      const nextTray = nextDock ? (config.show_in_tray ?? true) : true;
-                      persistConfig({ ...config, show_in_dock: nextDock, show_in_tray: nextTray });
-                    }}
-                    className={`relative w-11 h-6 rounded-full transition-colors cursor-pointer shrink-0 ${
-                      (config.show_in_dock ?? true)
-                        ? "bg-blue-600 dark:bg-cyan-500"
-                        : "bg-slate-300 dark:bg-slate-700"
-                    }`}
-                  >
-                    <span
-                      className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
-                        (config.show_in_dock ?? true) ? "translate-x-5" : "translate-x-0"
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-4">
-                  <div className="pl-11">
+                  <div>
                     <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                      {os === "macos" ? "在顶部菜单栏显示" : "在系统托盘中显示"}
+                      {os === "macos" ? "在顶部菜单栏显示图标" : "在系统托盘显示图标"}
                     </div>
                     <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                       {os === "macos"
-                        ? "至少保留程序坞或菜单栏之一以便随时呼出"
-                        : "至少保留任务栏或系统托盘之一以便随时呼出"}
+                        ? "左键点击打开主界面，右键展开快捷菜单；隐藏后可通过再次启动应用打开设置"
+                        : "左键点击打开主界面，右键展开快捷菜单；隐藏后可通过再次启动应用打开设置"}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={config.show_in_tray ?? true}
-                    onClick={() => {
-                      const nextTray = !(config.show_in_tray ?? true);
-                      const nextDock = nextTray ? (config.show_in_dock ?? true) : true;
-                      persistConfig({ ...config, show_in_dock: nextDock, show_in_tray: nextTray });
-                    }}
-                    className={`relative w-11 h-6 rounded-full transition-colors cursor-pointer shrink-0 ${
-                      (config.show_in_tray ?? true)
-                        ? "bg-blue-600 dark:bg-cyan-500"
-                        : "bg-slate-300 dark:bg-slate-700"
-                    }`}
-                  >
-                    <span
-                      className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
-                        (config.show_in_tray ?? true) ? "translate-x-5" : "translate-x-0"
-                      }`}
-                    />
-                  </button>
                 </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={config.show_in_tray ?? true}
+                  onClick={() =>
+                    persistConfig({
+                      ...config,
+                      show_in_tray: !(config.show_in_tray ?? true),
+                    })
+                  }
+                  className={`relative w-11 h-6 rounded-full transition-colors cursor-pointer shrink-0 ${
+                    (config.show_in_tray ?? true)
+                      ? "bg-blue-600 dark:bg-cyan-500"
+                      : "bg-slate-300 dark:bg-slate-700"
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
+                      (config.show_in_tray ?? true) ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
               </div>
 
               {/* Clipboard Feedback (HUD Toast + Sound) */}
