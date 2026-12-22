@@ -28,7 +28,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, State, Theme, WindowEvent};
+#[cfg(target_os = "macos")]
+use tauri::ActivationPolicy;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, Theme, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as AutostartExt};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
@@ -634,12 +636,43 @@ fn get_config(state: State<AppState>) -> AppConfig {
     state.config.lock().clone()
 }
 
+fn apply_visibility_preferences(app: &AppHandle, show_in_dock: bool, show_in_tray: bool) {
+    // Safety guard: never allow both Dock/Taskbar and Menu Bar/Tray to be hidden simultaneously
+    let effective_dock = show_in_dock || !show_in_tray;
+    let effective_tray = show_in_tray || !show_in_dock;
+
+    #[cfg(target_os = "macos")]
+    {
+        let policy = if effective_dock {
+            ActivationPolicy::Regular
+        } else {
+            ActivationPolicy::Accessory
+        };
+        let _ = app.set_activation_policy(policy);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(win) = app.get_webview_window("settings") {
+            let _ = win.set_skip_taskbar(!effective_dock);
+        }
+    }
+
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        let _ = tray.set_visible(effective_tray);
+    }
+}
+
 #[tauri::command]
-fn update_config(app: AppHandle, state: State<AppState>, config: AppConfig) -> Result<(), String> {
+fn update_config(app: AppHandle, state: State<AppState>, mut config: AppConfig) -> Result<(), String> {
+    if !config.show_in_dock && !config.show_in_tray {
+        config.show_in_tray = true;
+    }
     save_config(&config)?;
     register_shortcuts(&app, &config);
     apply_theme_to_windows(&app, &config.theme);
     sync_tray_menu(&app, config.ai_enabled);
+    apply_visibility_preferences(&app, config.show_in_dock, config.show_in_tray);
     let _ = app.emit("config-updated", &config);
     *state.config.lock() = config;
     Ok(())
@@ -1332,16 +1365,26 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
-            None,
+            Some(vec!["--autostart"]),
         ))
         .manage(app_state)
         .setup(move |app| {
             setup_tray(app, initial_config.ai_enabled)?;
             register_shortcuts(app.handle(), &initial_config);
             apply_theme_to_windows(app.handle(), &initial_config.theme);
+            apply_visibility_preferences(
+                app.handle(),
+                initial_config.show_in_dock,
+                initial_config.show_in_tray,
+            );
             window::prewarm_overlay_windows(app.handle());
             feedback::prewarm_toast_window(app.handle());
-            if !permissions::check_permissions().all_granted {
+
+            // Industry-standard launch lifecycle:
+            // - Autostart at login (--autostart): stay silent in menu bar / system tray
+            // - User manually opens .app / .exe (or permissions missing): show main Settings window
+            let launched_by_autostart = std::env::args().any(|a| a == "--autostart");
+            if !launched_by_autostart || !permissions::check_permissions().all_granted {
                 let _ = window::open_settings_window(app.handle());
             }
             Ok(())
@@ -1414,6 +1457,18 @@ pub fn run() {
             get_fullscreen_preview,
             close_fullscreen_preview,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running TransShotX");
+        .build(tauri::generate_context!())
+        .expect("error while building TransShotX")
+        .run(|app_handle, event| {
+            #[cfg(target_os = "macos")]
+            if let RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } = event
+            {
+                // Clicking the Dock icon or re-launching TransShotX.app opens the main window
+                let _ = window::open_settings_window(app_handle);
+            }
+            let _ = (app_handle, event);
+        });
 }

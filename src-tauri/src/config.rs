@@ -165,6 +165,10 @@ pub struct AppConfig {
     pub clipboard_sound_enabled: bool,
     #[serde(default = "default_sound_name")]
     pub clipboard_sound_name: String,
+    #[serde(default = "default_true")]
+    pub show_in_dock: bool,
+    #[serde(default = "default_true")]
+    pub show_in_tray: bool,
     #[serde(default)]
     pub save_dir: String,
     pub active_profile_id: String,
@@ -191,6 +195,8 @@ impl Default for AppConfig {
             clipboard_notify: true,
             clipboard_sound_enabled: true,
             clipboard_sound_name: default_sound_name(),
+            show_in_dock: true,
+            show_in_tray: true,
             save_dir: String::new(),
             active_profile_id: String::new(),
             active_image_profile_id: String::new(),

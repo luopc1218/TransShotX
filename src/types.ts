@@ -93,6 +93,8 @@ export interface AppConfig {
   clipboard_notify: boolean;
   clipboard_sound_enabled: boolean;
   clipboard_sound_name: string;
+  show_in_dock?: boolean;
+  show_in_tray?: boolean;
   save_dir?: string;
   active_profile_id: string;
   active_image_profile_id: string;
