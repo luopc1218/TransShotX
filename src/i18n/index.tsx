@@ -148,7 +148,10 @@ const zhCN = {
   // Overlay
   overlayAiTranslate: "AI 识图翻译",
   overlayOcr: "OCR",
+  overlayScroll: "长截图",
   overlayPin: "贴图",
+  scrollCapturing: "准备滚动截屏...",
+  scrollHint: "请向下滚动页面，完成后点击右侧按钮",
   blurGaussian: "高斯模糊",
   blurPixelate: "像素马赛克",
   hexCopyHint: "C 复制",
@@ -329,7 +332,10 @@ const en: Record<DictKey, string> = {
 
   overlayAiTranslate: "AI Translate",
   overlayOcr: "OCR",
+  overlayScroll: "Scroll",
   overlayPin: "Pin",
+  scrollCapturing: "Ready to scroll...",
+  scrollHint: "Scroll down slowly, then click Copy / Save",
   blurGaussian: "Gaussian Blur",
   blurPixelate: "Pixelate",
   hexCopyHint: "C Copy",
@@ -506,7 +512,10 @@ const ja: Record<DictKey, string> = {
 
   overlayAiTranslate: "AI 翻訳",
   overlayOcr: "OCR",
+  overlayScroll: "スクロール",
   overlayPin: "ピン留め",
+  scrollCapturing: "スクロール待機中...",
+  scrollHint: "下にスクロールして完了ボタンをクリック",
   blurGaussian: "ガウスぼかし",
   blurPixelate: "モザイク",
   hexCopyHint: "C コピー",

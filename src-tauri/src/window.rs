@@ -591,3 +591,66 @@ pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
     let _ = win.set_focus();
     Ok(())
 }
+
+/// Compact floating HUD placed strictly outside the scrolling capture region
+pub fn open_scroll_hud_window(
+    app: &AppHandle,
+    gx: f64,
+    gy: f64,
+    gw: f64,
+    gh: f64,
+) -> Result<(), String> {
+    let hud_w = 430.0;
+    let hud_h = 54.0;
+    let hud_x = (gx + (gw - hud_w) / 2.0).max(16.0);
+    let hud_y = if gy + gh + hud_h + 24.0 < 1000.0 {
+        gy + gh + 12.0
+    } else {
+        (gy - hud_h - 12.0).max(36.0)
+    };
+
+    if let Some(win) = app.get_webview_window("scroll-hud") {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = win.set_position(LogicalPosition::new(hud_x, hud_y));
+            let _ = win.set_size(LogicalSize::new(hud_w, hud_h));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let sf = win.scale_factor().unwrap_or(1.0).max(1.0);
+            let _ = win.set_position(PhysicalPosition::new(
+                (hud_x * sf).round() as i32,
+                (hud_y * sf).round() as i32,
+            ));
+        }
+        let _ = app.emit_to("scroll-hud", "scroll-hud-reset", ());
+        let _ = win.show();
+        return Ok(());
+    }
+
+    let _win = WebviewWindowBuilder::new(
+        app,
+        "scroll-hud",
+        WebviewUrl::App("/?window=scroll-hud".into()),
+    )
+    .title("TransShotX Scroll Capture")
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .shadow(false)
+    .position(hud_x, hud_y)
+    .inner_size(hud_w, hud_h)
+    .focused(false)
+    .build()
+    .map_err(|e| format!("Failed to open scroll HUD: {e}"))?;
+
+    Ok(())
+}
+
+pub fn close_scroll_hud_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("scroll-hud") {
+        let _ = win.hide();
+    }
+}

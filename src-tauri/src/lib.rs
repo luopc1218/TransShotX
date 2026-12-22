@@ -5,6 +5,7 @@ mod config;
 mod feedback;
 mod ocr;
 mod permissions;
+mod scroll_capture;
 mod window;
 
 use ai::{
@@ -53,6 +54,7 @@ pub struct AppState {
     pub overlay_active: Arc<AtomicBool>,
     pub preview_payload: Mutex<Option<PreviewPayload>>,
     pub ocr_popup_payload: Mutex<Option<OcrPopupPayload>>,
+    pub scroll_capture: scroll_capture::ScrollCaptureState,
 }
 
 #[cfg(target_os = "macos")]
@@ -855,6 +857,71 @@ fn cancel_overlay(app: AppHandle, state: State<AppState>) {
 }
 
 #[tauri::command]
+fn start_scroll_capture(
+    app: AppHandle,
+    state: State<AppState>,
+    gx: f64,
+    gy: f64,
+    gw: f64,
+    gh: f64,
+) -> Result<(), String> {
+    state.overlay_active.store(false, Ordering::SeqCst);
+    window::hide_all_overlay_windows(&app);
+    window::open_scroll_hud_window(&app, gx, gy, gw, gh)?;
+    let region = GlobalRect {
+        x: gx,
+        y: gy,
+        w: gw,
+        h: gh,
+    };
+    scroll_capture::start_scroll_loop(app, region, state.scroll_capture.handles());
+    Ok(())
+}
+
+#[tauri::command]
+async fn finish_scroll_capture(app: AppHandle, action: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        window::close_scroll_hud_window(&app);
+        let state = app.state::<AppState>();
+        let Some(rgba) = state.scroll_capture.stop_and_take() else {
+            return Err("未采集到滚动截图画面".into());
+        };
+        let cfg = state.config.lock().clone();
+
+        match action.as_str() {
+            "copy_only" => {
+                clipboard::copy_rgba_image(&rgba)?;
+                feedback::notify_clipboard_copied(&app, "长截图已复制到剪贴板");
+            }
+            "save_only" => {
+                let png_bytes = encode_fast_png(&rgba)?;
+                instant_save_png(&app, &png_bytes, "scroll")?;
+            }
+            _ => {
+                let pinned = state.capture.store_pinned_rgba(rgba);
+                window::open_pin_window(
+                    &app,
+                    &pinned.id,
+                    pinned.width,
+                    pinned.height,
+                    true,
+                    cfg.game_mode_no_activate,
+                )?;
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
+fn cancel_scroll_capture(app: AppHandle, state: State<AppState>) {
+    state.scroll_capture.cancel();
+    window::close_scroll_hud_window(&app);
+}
+
+#[tauri::command]
 async fn complete_region_capture(
     app: AppHandle,
     gx: f64,
@@ -1407,6 +1474,7 @@ pub fn run() {
         overlay_active: Arc::new(AtomicBool::new(false)),
         preview_payload: Mutex::new(None),
         ocr_popup_payload: Mutex::new(None),
+        scroll_capture: scroll_capture::ScrollCaptureState::default(),
     };
 
     tauri::Builder::default()
@@ -1483,6 +1551,9 @@ pub fn run() {
             get_overlay_screen,
             cancel_overlay,
             complete_region_capture,
+            start_scroll_capture,
+            finish_scroll_capture,
+            cancel_scroll_capture,
             get_pinned_image,
             set_sticky_window_bounds,
             close_pin_window,

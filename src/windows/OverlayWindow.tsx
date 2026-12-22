@@ -14,6 +14,7 @@ import {
   Undo2,
   MousePointer2,
   ScanText,
+  ScrollText,
 } from "lucide-react";
 import type { AppConfig, GlobalRect, OverlayMonitorInfo, WindowRectInfo } from "../types";
 import { useI18n } from "../i18n";
@@ -826,6 +827,24 @@ export const OverlayWindow: React.FC = () => {
     };
   }, [myIdx, resetOverlay, clearBeforeHide, applySelectionToDom, renderAnnotationsCanvas, updateMagnifierAt, scheduleSyncBroadcast]);
 
+  const handleStartScrollCapture = useCallback(async () => {
+    const sel = selRef.current;
+    if (!sel || submitting) return;
+    setSubmitting(true);
+    try {
+      clearBeforeHide();
+      await invoke("start_scroll_capture", {
+        gx: sel.x,
+        gy: sel.y,
+        gw: sel.w,
+        gh: sel.h,
+      });
+    } catch (err) {
+      console.error(err);
+      setSubmitting(false);
+    }
+  }, [submitting, clearBeforeHide]);
+
   const handleAction = useCallback(
     async (action: "pin_translate" | "pin_only" | "copy_only" | "save_only" | "ocr_copy") => {
       const sel = selRef.current;
@@ -1300,7 +1319,7 @@ export const OverlayWindow: React.FC = () => {
 
     const lx = sel.x - mon.log_x;
     const ly = sel.y - mon.log_y;
-    const toolbarW = 600;
+    const toolbarW = 660;
     const toolbarH = 44;
     const safeTop = 44;
     const safeBottom = 104;
@@ -1553,6 +1572,16 @@ export const OverlayWindow: React.FC = () => {
           >
             <ScanText className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             {t("overlayOcr")}
+          </button>
+
+          <button
+            title={t("overlayScroll")}
+            onClick={handleStartScrollCapture}
+            disabled={submitting}
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg hover:bg-slate-200/80 dark:hover:bg-slate-800 text-xs transition cursor-pointer"
+          >
+            <ScrollText className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+            {t("overlayScroll")}
           </button>
 
           <button

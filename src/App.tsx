@@ -6,6 +6,7 @@ import { QuickTranslateWindow } from "./windows/QuickTranslateWindow";
 import { QuickChatWindow } from "./windows/QuickChatWindow";
 import { ToastWindow } from "./windows/ToastWindow";
 import { OcrResultWindow } from "./windows/OcrResultWindow";
+import { ScrollHudWindow } from "./windows/ScrollHudWindow";
 import { SettingsWindow } from "./windows/SettingsWindow";
 import { PermissionGate } from "./components/PermissionGate";
 import { useThemeSync } from "./hooks/useTheme";
@@ -37,6 +38,8 @@ export const App: React.FC = () => {
         return <ToastWindow />;
       case "ocr-result":
         return <OcrResultWindow />;
+      case "scroll-hud":
+        return <ScrollHudWindow />;
       default:
         return (
           <PermissionGate>
