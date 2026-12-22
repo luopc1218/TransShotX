@@ -199,75 +199,81 @@ pub fn encode_jpeg_base64(rgba: &RgbaImage, quality: u8) -> Result<String, Strin
     Ok(BASE64.encode(buf.into_inner()))
 }
 
+fn capture_single_monitor(m: Monitor) -> Result<CapturedMonitor, String> {
+    let captured = m.capture_image().map_err(|e| {
+        format!("Screen capture failed (check Screen Recording permission): {e}")
+    })?;
+    let phys_w = captured.width();
+    let phys_h = captured.height();
+    let sf = (m.scale_factor().unwrap_or(1.0) as f64).max(1.0);
+    let raw_x = m.x().unwrap_or(0);
+    let raw_y = m.y().unwrap_or(0);
+
+    // On macOS, xcap x()/y() are already global logical points;
+    // on Windows/Linux, x()/y() are physical pixels.
+    #[cfg(target_os = "macos")]
+    let (log_x, log_y, phys_x, phys_y) = (
+        raw_x as f64,
+        raw_y as f64,
+        (raw_x as f64 * sf).round() as i32,
+        (raw_y as f64 * sf).round() as i32,
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (log_x, log_y, phys_x, phys_y) = (
+        raw_x as f64 / sf,
+        raw_y as f64 / sf,
+        raw_x,
+        raw_y,
+    );
+
+    Ok(CapturedMonitor {
+        rgba: captured,
+        log_x,
+        log_y,
+        log_w: (phys_w as f64) / sf,
+        log_h: (phys_h as f64) / sf,
+        phys_x,
+        phys_y,
+        phys_w,
+        phys_h,
+        scale_factor: sf,
+    })
+}
+
+fn capture_monitors_batch(monitors: Vec<Monitor>) -> Result<Vec<CapturedMonitor>, String> {
+    // On Windows, xcap::Monitor wraps a Win32 HMONITOR (*mut c_void, !Send),
+    // so capture on the current worker thread; on macOS/Linux, capture in parallel threads.
+    #[cfg(target_os = "windows")]
+    let results: Vec<Result<CapturedMonitor, String>> =
+        monitors.into_iter().map(capture_single_monitor).collect();
+
+    #[cfg(not(target_os = "windows"))]
+    let results: Vec<Result<CapturedMonitor, String>> = std::thread::scope(|s| {
+        let handles: Vec<_> = monitors
+            .into_iter()
+            .map(|m| s.spawn(move || capture_single_monitor(m)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|_| Err("Capture thread panicked".into())))
+            .collect()
+    });
+
+    let mut captured_list = Vec::with_capacity(results.len());
+    for res in results {
+        captured_list.push(res?);
+    }
+    Ok(captured_list)
+}
+
 impl CaptureStore {
-    /// Capture ALL monitors concurrently in parallel threads (~25ms total regardless of monitor count).
+    /// Capture ALL monitors (parallel on macOS/Linux, ~25ms total).
     pub fn capture_all_screens(&self) -> Result<Vec<CapturedMonitor>, String> {
         let monitors = Monitor::all().map_err(|e| format!("Failed to list monitors: {e}"))?;
         if monitors.is_empty() {
             return Err("No monitors detected".into());
         }
-
-        let results: Vec<Result<CapturedMonitor, String>> = std::thread::scope(|s| {
-            let handles: Vec<_> = monitors
-                .into_iter()
-                .map(|m| {
-                    s.spawn(move || {
-                        let captured = m.capture_image().map_err(|e| {
-                            format!("Screen capture failed (check Screen Recording permission): {e}")
-                        })?;
-                        let phys_w = captured.width();
-                        let phys_h = captured.height();
-                        let sf = (m.scale_factor().unwrap_or(1.0) as f64).max(1.0);
-                        let raw_x = m.x().unwrap_or(0);
-                        let raw_y = m.y().unwrap_or(0);
-
-                        // On macOS, xcap x()/y() are already global logical points;
-                        // on Windows/Linux, x()/y() are physical pixels.
-                        #[cfg(target_os = "macos")]
-                        let (log_x, log_y, phys_x, phys_y) = (
-                            raw_x as f64,
-                            raw_y as f64,
-                            (raw_x as f64 * sf).round() as i32,
-                            (raw_y as f64 * sf).round() as i32,
-                        );
-                        #[cfg(not(target_os = "macos"))]
-                        let (log_x, log_y, phys_x, phys_y) = (
-                            raw_x as f64 / sf,
-                            raw_y as f64 / sf,
-                            raw_x,
-                            raw_y,
-                        );
-
-                        let log_w = (phys_w as f64) / sf;
-                        let log_h = (phys_h as f64) / sf;
-
-                        Ok(CapturedMonitor {
-                            rgba: captured,
-                            log_x,
-                            log_y,
-                            log_w,
-                            log_h,
-                            phys_x,
-                            phys_y,
-                            phys_w,
-                            phys_h,
-                            scale_factor: sf,
-                        })
-                    })
-                })
-                .collect();
-
-            handles
-                .into_iter()
-                .map(|h| h.join().unwrap_or_else(|_| Err("Capture thread panicked".into())))
-                .collect()
-        });
-
-        let mut captured_list = Vec::with_capacity(results.len());
-        for res in results {
-            captured_list.push(res?);
-        }
-
+        let captured_list = capture_monitors_batch(monitors)?;
         *self.captured_monitors.lock() = captured_list.clone();
         Ok(captured_list)
     }
@@ -313,61 +319,7 @@ impl CaptureStore {
             return Err("Region outside monitor bounds".into());
         }
 
-        let results: Vec<Result<CapturedMonitor, String>> = std::thread::scope(|s| {
-            let handles: Vec<_> = target_monitors
-                .into_iter()
-                .map(|m| {
-                    s.spawn(move || {
-                        let captured = m.capture_image().map_err(|e| {
-                            format!("Screen capture failed: {e}")
-                        })?;
-                        let phys_w = captured.width();
-                        let phys_h = captured.height();
-                        let sf = (m.scale_factor().unwrap_or(1.0) as f64).max(1.0);
-                        let raw_x = m.x().unwrap_or(0);
-                        let raw_y = m.y().unwrap_or(0);
-
-                        #[cfg(target_os = "macos")]
-                        let (log_x, log_y, phys_x, phys_y) = (
-                            raw_x as f64,
-                            raw_y as f64,
-                            (raw_x as f64 * sf).round() as i32,
-                            (raw_y as f64 * sf).round() as i32,
-                        );
-                        #[cfg(not(target_os = "macos"))]
-                        let (log_x, log_y, phys_x, phys_y) = (
-                            raw_x as f64 / sf,
-                            raw_y as f64 / sf,
-                            raw_x,
-                            raw_y,
-                        );
-
-                        Ok(CapturedMonitor {
-                            rgba: captured,
-                            log_x,
-                            log_y,
-                            log_w: (phys_w as f64) / sf,
-                            log_h: (phys_h as f64) / sf,
-                            phys_x,
-                            phys_y,
-                            phys_w,
-                            phys_h,
-                            scale_factor: sf,
-                        })
-                    })
-                })
-                .collect();
-
-            handles
-                .into_iter()
-                .map(|h| h.join().unwrap_or_else(|_| Err("Capture thread panicked".into())))
-                .collect()
-        });
-
-        let mut captured_list = Vec::with_capacity(results.len());
-        for res in results {
-            captured_list.push(res?);
-        }
+        let captured_list = capture_monitors_batch(target_monitors)?;
         *self.captured_monitors.lock() = captured_list;
         self.crop_global_region_raw(gx, gy, gw, gh)
     }
