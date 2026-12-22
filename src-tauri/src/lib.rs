@@ -685,6 +685,26 @@ fn get_available_ocr_engines() -> Vec<ocr::OcrEngineOption> {
 }
 
 #[tauri::command]
+async fn install_rapidocr(app: AppHandle) -> Result<Vec<ocr::OcrEngineOption>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        ocr::install_rapidocr(&app)?;
+        Ok(ocr::list_available_engines())
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
+async fn uninstall_rapidocr() -> Result<Vec<ocr::OcrEngineOption>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        ocr::uninstall_rapidocr()?;
+        Ok(ocr::list_available_engines())
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
 fn get_config(state: State<AppState>) -> AppConfig {
     state.config.lock().clone()
 }
@@ -1561,6 +1581,8 @@ pub fn run() {
             request_system_permission,
             get_default_shortcuts,
             get_available_ocr_engines,
+            install_rapidocr,
+            uninstall_rapidocr,
             get_config,
             update_config,
             fetch_ai_models,

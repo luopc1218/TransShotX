@@ -95,7 +95,11 @@ export interface OcrEngineOption {
   name: string;
   available: boolean;
   recommended: boolean;
+  installable: boolean;
+  managed_installed: boolean;
   note: string;
+  pros: string;
+  cons: string;
 }
 
 export interface AppConfig {

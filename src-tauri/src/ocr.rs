@@ -1,5 +1,7 @@
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use tauri::{AppHandle, Emitter};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OcrLine {
@@ -36,7 +38,380 @@ pub struct OcrEngineOption {
     pub name: String,
     pub available: bool,
     pub recommended: bool,
+    pub installable: bool,
+    pub managed_installed: bool,
     pub note: String,
+    pub pros: String,
+    pub cons: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RapidOcrInstallProgress {
+    pub stage: String,
+    pub message: String,
+    pub done: bool,
+    pub ok: bool,
+}
+
+fn managed_rapidocr_dir() -> PathBuf {
+    crate::config::config_path()
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(std::env::temp_dir)
+        .join("ocr_engines")
+        .join("rapidocr")
+}
+
+fn managed_rapidocr_python() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        managed_rapidocr_dir().join("venv").join("Scripts").join("python.exe")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        managed_rapidocr_dir().join("venv").join("bin").join("python")
+    }
+}
+
+fn managed_uv_bin() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        managed_rapidocr_dir().join("bin").join("uv.exe")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        managed_rapidocr_dir().join("bin").join("uv")
+    }
+}
+
+fn test_python_has_rapidocr(py_path: &str) -> bool {
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(py_path);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.args(["-c", "import rapidocr_onnxruntime"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn resolve_rapidocr_python() -> Option<String> {
+    let managed = managed_rapidocr_python();
+    if managed.exists() {
+        let s = managed.to_string_lossy().into_owned();
+        if test_python_has_rapidocr(&s) {
+            return Some(s);
+        }
+    }
+    for bin in ["python3", "python"] {
+        if command_exists(bin) && test_python_has_rapidocr(bin) {
+            return Some(bin.to_string());
+        }
+    }
+    None
+}
+
+fn emit_install_progress(app: &AppHandle, stage: &str, message: &str, done: bool, ok: bool) {
+    let _ = app.emit(
+        "rapidocr-install-progress",
+        RapidOcrInstallProgress {
+            stage: stage.into(),
+            message: message.into(),
+            done,
+            ok,
+        },
+    );
+}
+
+fn run_hidden_cmd(program: &str, args: &[&str]) -> Result<std::process::Output, String> {
+    use std::process::Command;
+    let mut cmd = Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.args(args)
+        .output()
+        .map_err(|e| format!("Failed to launch {program}: {e}"))
+}
+
+fn ensure_uv_available(app: &AppHandle) -> Result<String, String> {
+    if command_exists("uv") {
+        return Ok("uv".into());
+    }
+    let local_uv = managed_uv_bin();
+    if local_uv.exists() {
+        return Ok(local_uv.to_string_lossy().into_owned());
+    }
+
+    emit_install_progress(
+        app,
+        "download_uv",
+        "未检测到 Python，正在自动下载轻量环境管理器 (uv)...",
+        false,
+        true,
+    );
+
+    let bin_dir = managed_rapidocr_dir().join("bin");
+    std::fs::create_dir_all(&bin_dir).map_err(|e| format!("创建目录失败: {e}"))?;
+
+    #[cfg(target_os = "windows")]
+    {
+        let zip_path = bin_dir.join("uv.zip");
+        let url = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip";
+        let ps = format!(
+            "Invoke-WebRequest -Uri '{}' -OutFile '{}'; Expand-Archive -Path '{}' -DestinationPath '{}' -Force; Remove-Item '{}' -Force",
+            url,
+            zip_path.to_string_lossy(),
+            zip_path.to_string_lossy(),
+            bin_dir.to_string_lossy(),
+            zip_path.to_string_lossy(),
+        );
+        let out = run_hidden_cmd(
+            "powershell",
+            &["-NoProfile", "-NonInteractive", "-Command", &ps],
+        )?;
+        if !out.status.success() {
+            return Err(format!(
+                "下载 uv 失败：{}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let arch = if cfg!(target_arch = "aarch64") {
+            "aarch64-apple-darwin"
+        } else {
+            "x86_64-apple-darwin"
+        };
+        let url = format!(
+            "https://github.com/astral-sh/uv/releases/latest/download/uv-{arch}.tar.gz"
+        );
+        let tgz = bin_dir.join("uv.tar.gz");
+        let out = run_hidden_cmd("curl", &["-fL", "-o", &tgz.to_string_lossy(), &url])?;
+        if !out.status.success() {
+            return Err("下载 uv 失败，请检查网络连接".into());
+        }
+        let out2 = run_hidden_cmd(
+            "tar",
+            &[
+                "-xzf",
+                &tgz.to_string_lossy(),
+                "--strip-components=1",
+                "-C",
+                &bin_dir.to_string_lossy(),
+            ],
+        )?;
+        let _ = std::fs::remove_file(&tgz);
+        if !out2.status.success() {
+            return Err("解压 uv 失败".into());
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let arch = if cfg!(target_arch = "aarch64") {
+            "aarch64-unknown-linux-gnu"
+        } else {
+            "x86_64-unknown-linux-gnu"
+        };
+        let url = format!(
+            "https://github.com/astral-sh/uv/releases/latest/download/uv-{arch}.tar.gz"
+        );
+        let tgz = bin_dir.join("uv.tar.gz");
+        let out = run_hidden_cmd("curl", &["-fL", "-o", &tgz.to_string_lossy(), &url])?;
+        if !out.status.success() {
+            return Err("下载 uv 失败，请检查网络连接".into());
+        }
+        let out2 = run_hidden_cmd(
+            "tar",
+            &[
+                "-xzf",
+                &tgz.to_string_lossy(),
+                "--strip-components=1",
+                "-C",
+                &bin_dir.to_string_lossy(),
+            ],
+        )?;
+        let _ = std::fs::remove_file(&tgz);
+        if !out2.status.success() {
+            return Err("解压 uv 失败".into());
+        }
+    }
+
+    if !local_uv.exists() {
+        return Err("未能找到下载后的 uv 可执行文件".into());
+    }
+    Ok(local_uv.to_string_lossy().into_owned())
+}
+
+/// Cross-platform 1-click isolated installer for RapidOCR (PaddleOCR v4 ONNX).
+/// Works on macOS, Windows (even without Python installed!), and Linux without touching global packages.
+pub fn install_rapidocr(app: &AppHandle) -> Result<(), String> {
+    let base_dir = managed_rapidocr_dir();
+    let venv_dir = base_dir.join("venv");
+    std::fs::create_dir_all(&base_dir).map_err(|e| format!("创建目录失败: {e}"))?;
+
+    let venv_str = venv_dir.to_string_lossy().into_owned();
+    let venv_py = managed_rapidocr_python();
+    let venv_py_str = venv_py.to_string_lossy().into_owned();
+
+    // Prefer uv if available (fast & can bootstrap Python on clean Windows PCs),
+    // otherwise use system python3 / python -m venv.
+    let sys_py = if command_exists("python3") {
+        Some("python3")
+    } else if command_exists("python") {
+        Some("python")
+    } else {
+        None
+    };
+
+    if command_exists("uv") || sys_py.is_none() {
+        let uv_bin = ensure_uv_available(app)?;
+        emit_install_progress(
+            app,
+            "create_venv",
+            "正在创建独立隔离环境（不影响系统环境）...",
+            false,
+            true,
+        );
+        let out = run_hidden_cmd(&uv_bin, &["venv", "--python", "3.12", &venv_str])?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            emit_install_progress(app, "error", &format!("创建环境失败: {err}"), true, false);
+            return Err(format!("创建环境失败: {err}"));
+        }
+
+        emit_install_progress(
+            app,
+            "pip_install",
+            "正在下载并安装 RapidOCR (PaddleOCR v4) 离线模型，请稍候...",
+            false,
+            true,
+        );
+        let mut install_out = run_hidden_cmd(
+            &uv_bin,
+            &[
+                "pip",
+                "install",
+                "--python",
+                &venv_py_str,
+                "rapidocr-onnxruntime",
+            ],
+        )?;
+        if !install_out.status.success() {
+            // Automatic Tsinghua PyPI mirror fallback for users in China
+            emit_install_progress(
+                app,
+                "pip_install_mirror",
+                "官方源较慢，正在切换国内镜像源安装 RapidOCR...",
+                false,
+                true,
+            );
+            install_out = run_hidden_cmd(
+                &uv_bin,
+                &[
+                    "pip",
+                    "install",
+                    "--python",
+                    &venv_py_str,
+                    "-i",
+                    "https://pypi.tuna.tsinghua.edu.cn/simple",
+                    "rapidocr-onnxruntime",
+                ],
+            )?;
+        }
+        if !install_out.status.success() {
+            let err = String::from_utf8_lossy(&install_out.stderr).trim().to_string();
+            emit_install_progress(app, "error", &format!("安装失败: {err}"), true, false);
+            return Err(format!("安装 RapidOCR 失败: {err}"));
+        }
+    } else {
+        let py = sys_py.unwrap();
+        emit_install_progress(
+            app,
+            "create_venv",
+            "正在创建独立隔离环境（不影响系统 Python）...",
+            false,
+            true,
+        );
+        if !venv_py.exists() {
+            let out = run_hidden_cmd(py, &["-m", "venv", &venv_str])?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                emit_install_progress(app, "error", &format!("创建虚拟环境失败: {err}"), true, false);
+                return Err(format!("创建虚拟环境失败: {err}"));
+            }
+        }
+
+        emit_install_progress(
+            app,
+            "pip_install",
+            "正在下载并安装 RapidOCR (PaddleOCR v4) 离线模型，请稍候...",
+            false,
+            true,
+        );
+        let mut install_out = run_hidden_cmd(
+            &venv_py_str,
+            &["-m", "pip", "install", "--quiet", "rapidocr-onnxruntime"],
+        )?;
+        if !install_out.status.success() {
+            emit_install_progress(
+                app,
+                "pip_install_mirror",
+                "官方源较慢，正在切换国内镜像源安装 RapidOCR...",
+                false,
+                true,
+            );
+            install_out = run_hidden_cmd(
+                &venv_py_str,
+                &[
+                    "-m",
+                    "pip",
+                    "install",
+                    "--quiet",
+                    "-i",
+                    "https://pypi.tuna.tsinghua.edu.cn/simple",
+                    "rapidocr-onnxruntime",
+                ],
+            )?;
+        }
+        if !install_out.status.success() {
+            let err = String::from_utf8_lossy(&install_out.stderr).trim().to_string();
+            emit_install_progress(app, "error", &format!("安装失败: {err}"), true, false);
+            return Err(format!("安装 RapidOCR 失败: {err}"));
+        }
+    }
+
+    if !test_python_has_rapidocr(&venv_py_str) {
+        emit_install_progress(app, "error", "安装校验失败，请重试", true, false);
+        return Err("RapidOCR 安装校验失败".into());
+    }
+
+    emit_install_progress(
+        app,
+        "done",
+        "RapidOCR (PaddleOCR v4) 安装完成，已自动启用！",
+        true,
+        true,
+    );
+    Ok(())
+}
+
+pub fn uninstall_rapidocr() -> Result<(), String> {
+    let dir = managed_rapidocr_dir();
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("卸载 RapidOCR 失败: {e}"))?;
+    }
+    Ok(())
 }
 
 fn command_exists(bin: &str) -> bool {
@@ -66,37 +441,15 @@ fn command_exists(bin: &str) -> bool {
     }
 }
 
-fn has_python_rapidocr() -> bool {
-    use std::process::{Command, Stdio};
-    let py = if command_exists("python3") {
-        "python3"
-    } else if command_exists("python") {
-        "python"
-    } else {
-        return false;
-    };
-    let mut cmd = Command::new(py);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    cmd.args(["-c", "import rapidocr_onnxruntime"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
 fn has_rapidocr() -> bool {
-    command_exists("rapidocr-json") || command_exists("RapidOCR-json") || has_python_rapidocr()
+    resolve_rapidocr_python().is_some()
 }
 
-/// Return the list of industry-standard OCR engines supported on the current OS, with live availability.
+/// Return the list of industry-standard OCR engines supported on the current OS, with live availability and pros/cons.
 pub fn list_available_engines() -> Vec<OcrEngineOption> {
     let tesseract_ok = command_exists("tesseract");
     let rapidocr_ok = has_rapidocr();
+    let rapidocr_managed = managed_rapidocr_python().exists() && rapidocr_ok;
 
     #[cfg(target_os = "macos")]
     {
@@ -106,36 +459,52 @@ pub fn list_available_engines() -> Vec<OcrEngineOption> {
                 name: "Auto (Apple Vision)".into(),
                 available: true,
                 recommended: true,
-                note: "系统内置高精度引擎".into(),
+                installable: false,
+                managed_installed: false,
+                note: "自动优先使用 macOS 原生 Apple Vision".into(),
+                pros: "免配置、零体积、自动选择当前系统最优引擎".into(),
+                cons: "无明显缺点，适合绝大多数用户".into(),
             },
             OcrEngineOption {
                 id: "apple_vision".into(),
                 name: "Apple Vision OCR".into(),
                 available: true,
                 recommended: true,
-                note: "macOS 原生神经引擎，中英日混排高精度".into(),
+                installable: false,
+                managed_installed: false,
+                note: "macOS 系统内置神经引擎".into(),
+                pros: "速度极快（~80ms）、零磁盘占用、中英日混排与清晰界面高精度".into(),
+                cons: "仅限 macOS；极少数花哨游戏艺术字偶有漏字".into(),
             },
             OcrEngineOption {
                 id: "rapidocr".into(),
                 name: "RapidOCR (PaddleOCR v4)".into(),
                 available: rapidocr_ok,
                 recommended: false,
+                installable: true,
+                managed_installed: rapidocr_managed,
                 note: if rapidocr_ok {
-                    "已检测到 RapidOCR".into()
+                    "已安装，支持一键卸载释放空间".into()
                 } else {
-                    "需安装 pip install rapidocr-onnxruntime".into()
+                    "未安装，支持下方一键隔离安装".into()
                 },
+                pros: "开源离线精度之王，复杂背景、暗色界面、游戏/海报字体表现极佳".into(),
+                cons: "首次需下载离线运行包（约 60~90 MB），单次耗时约 0.3~0.8 秒".into(),
             },
             OcrEngineOption {
                 id: "tesseract".into(),
                 name: "Tesseract OCR".into(),
                 available: tesseract_ok,
                 recommended: false,
+                installable: false,
+                managed_installed: false,
                 note: if tesseract_ok {
-                    "已检测到 Tesseract".into()
+                    "已检测到本机 Tesseract".into()
                 } else {
-                    "需 brew install tesseract".into()
+                    "需手动执行 brew install tesseract".into()
                 },
+                pros: "老牌开源引擎，白底黑字英文文档识别稳定".into(),
+                cons: "需手动装字库，中文混排与复杂背景效果明显弱于 Vision / RapidOCR".into(),
             },
         ]
     }
@@ -152,40 +521,56 @@ pub fn list_available_engines() -> Vec<OcrEngineOption> {
                 },
                 available: true,
                 recommended: true,
+                installable: false,
+                managed_installed: false,
                 note: if rapidocr_ok {
-                    "优先使用 RapidOCR (PaddleOCR)".into()
+                    "已自动优先启用 RapidOCR (PaddleOCR v4)".into()
                 } else {
-                    "使用系统内置 Windows WinRT OCR".into()
+                    "当前使用内置 Windows OCR；推荐一键安装 RapidOCR 获得最佳精度".into()
                 },
-            },
-            OcrEngineOption {
-                id: "windows_winrt".into(),
-                name: "Windows WinRT OCR".into(),
-                available: true,
-                recommended: !rapidocr_ok,
-                note: "系统内置免安装（已含 2× 放大与暗色反色增强）".into(),
+                pros: "安装 RapidOCR 后自动优先使用，否则无缝兜底系统内置引擎".into(),
+                cons: "未安装 RapidOCR 时依赖 Windows 自带 OCR，复杂场景精度有限".into(),
             },
             OcrEngineOption {
                 id: "rapidocr".into(),
                 name: "RapidOCR (PaddleOCR v4)".into(),
                 available: rapidocr_ok,
-                recommended: rapidocr_ok,
+                recommended: true,
+                installable: true,
+                managed_installed: rapidocr_managed,
                 note: if rapidocr_ok {
-                    "已就绪，中英日混排与游戏文字高精度".into()
+                    "已就绪（独立隔离环境，不影响系统）".into()
                 } else {
-                    "推荐：pip install rapidocr-onnxruntime 或安装 rapidocr-json".into()
+                    "Windows 强烈推荐：点击下方一键自动安装（免装 Python）".into()
                 },
+                pros: "Windows 离线 OCR 精度天花板，中英日混排、小字、暗色/游戏界面媲美 macOS".into(),
+                cons: "首次需一键下载离线引擎包（约 60~90 MB），识别耗时约 0.3~0.8 秒".into(),
+            },
+            OcrEngineOption {
+                id: "windows_winrt".into(),
+                name: "Windows WinRT OCR".into(),
+                available: true,
+                recommended: false,
+                installable: false,
+                managed_installed: false,
+                note: "Windows 10/11 系统内置（已含 2× 放大与暗色反色增强）".into(),
+                pros: "零体积、免下载、开箱即用，普通白底清晰文档可用".into(),
+                cons: "小字、复杂彩色背景、游戏花字与中英混排识别率明显偏低".into(),
             },
             OcrEngineOption {
                 id: "tesseract".into(),
                 name: "Tesseract OCR".into(),
                 available: tesseract_ok,
                 recommended: false,
+                installable: false,
+                managed_installed: false,
                 note: if tesseract_ok {
-                    "已检测到 Tesseract".into()
+                    "已检测到本机 Tesseract".into()
                 } else {
-                    "需安装 Tesseract 并加入 PATH".into()
+                    "需手动安装 Tesseract 并加入 PATH".into()
                 },
+                pros: "经典开源，纯英文白底文档识别较稳".into(),
+                cons: "需手动配置语言包，中文与复杂截图远不如 RapidOCR".into(),
             },
         ]
     }
@@ -202,29 +587,41 @@ pub fn list_available_engines() -> Vec<OcrEngineOption> {
                 },
                 available: rapidocr_ok || tesseract_ok,
                 recommended: true,
-                note: "自动选择当前系统最佳本地 OCR".into(),
+                installable: false,
+                managed_installed: false,
+                note: "自动优先 RapidOCR，其次 Tesseract".into(),
+                pros: "自动选择当前 Linux 环境最佳本地 OCR".into(),
+                cons: "若均未安装，建议一键安装 RapidOCR".into(),
             },
             OcrEngineOption {
                 id: "rapidocr".into(),
                 name: "RapidOCR (PaddleOCR v4)".into(),
                 available: rapidocr_ok,
-                recommended: rapidocr_ok,
+                recommended: true,
+                installable: true,
+                managed_installed: rapidocr_managed,
                 note: if rapidocr_ok {
-                    "已检测到 RapidOCR".into()
+                    "已就绪（独立隔离环境）".into()
                 } else {
-                    "需 pip install rapidocr-onnxruntime".into()
+                    "Linux 强烈推荐：支持一键自动安装".into()
                 },
+                pros: "中英日混排、暗色终端与复杂界面高精度识别".into(),
+                cons: "首次需下载离线引擎包（约 60~90 MB）".into(),
             },
             OcrEngineOption {
                 id: "tesseract".into(),
                 name: "Tesseract OCR".into(),
                 available: tesseract_ok,
-                recommended: !rapidocr_ok,
+                recommended: false,
+                installable: false,
+                managed_installed: false,
                 note: if tesseract_ok {
-                    "已检测到 Tesseract".into()
+                    "已检测到本机 Tesseract".into()
                 } else {
-                    "需安装 tesseract-ocr".into()
+                    "需通过包管理器安装 tesseract-ocr".into()
                 },
+                pros: "包管理器安装方便，纯英文文档表现尚可".into(),
+                cons: "中文与复杂背景识别率弱于 RapidOCR".into(),
             },
         ]
     }
@@ -299,15 +696,11 @@ pub fn recognize_rgba_with_engine(rgba: &RgbaImage, engine_pref: &str) -> OcrRes
     }
 }
 
-/// Cross-platform RapidOCR (PaddleOCR v4 ONNX) runner via local Python `rapidocr_onnxruntime`
+/// Cross-platform RapidOCR (PaddleOCR v4 ONNX) runner via managed isolated venv or system Python
 fn recognize_rapidocr(rgba: &RgbaImage) -> Vec<OcrLine> {
     use std::process::Command;
 
-    let py = if command_exists("python3") {
-        "python3"
-    } else if command_exists("python") {
-        "python"
-    } else {
+    let Some(py) = resolve_rapidocr_python() else {
         return Vec::new();
     };
 

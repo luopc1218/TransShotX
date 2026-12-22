@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Languages,
@@ -93,6 +94,8 @@ export const SettingsWindow: React.FC = () => {
   // General tab states
   const [appVersion, setAppVersion] = useState("0.1.0");
   const [ocrEngines, setOcrEngines] = useState<OcrEngineOption[]>([]);
+  const [installingRapidOcr, setInstallingRapidOcr] = useState(false);
+  const [rapidOcrStatus, setRapidOcrStatus] = useState<{ msg: string; ok: boolean } | null>(null);
   const [autostart, setAutostart] = useState(false);
   const [autostartBusy, setAutostartBusy] = useState(false);
   const [permStatus, setPermStatus] = useState<PermissionStatus | null>(null);
@@ -161,6 +164,22 @@ export const SettingsWindow: React.FC = () => {
     invoke<AppConfig>("get_config").then(setConfig);
     invoke<string>("get_app_version").then(setAppVersion).catch(() => {});
     invoke<OcrEngineOption[]>("get_available_ocr_engines").then(setOcrEngines).catch(() => {});
+
+    let disposed = false;
+    let unsubProgress: (() => void) | null = null;
+    listen<{ stage: string; message: string; done: boolean; ok: boolean }>(
+      "rapidocr-install-progress",
+      (ev) => {
+        setRapidOcrStatus({ msg: ev.payload.message, ok: ev.payload.ok });
+      }
+    ).then((u) => {
+      if (disposed) u();
+      else unsubProgress = u;
+    });
+    return () => {
+      disposed = true;
+      unsubProgress?.();
+    };
     invoke<boolean>("get_autostart_enabled").then(setAutostart).catch(() => {});
     invoke<PermissionStatus>("check_system_permissions").then(setPermStatus).catch(() => {});
 
@@ -642,31 +661,140 @@ export const SettingsWindow: React.FC = () => {
                     </button>
                   </div>
 
-                  {(config.ocr_mode_enabled ?? true) && ocrEngines.length > 0 && (
-                    <div className="pt-3 border-t border-slate-200/70 dark:border-slate-800/70 flex items-center justify-between gap-4">
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-slate-700 dark:text-slate-200">
-                          {t("ocrEngineLabel")}
+                  {(config.ocr_mode_enabled ?? true) && ocrEngines.length > 0 && (() => {
+                    const selectedEng =
+                      ocrEngines.find((e) => e.id === (config.ocr_engine || "auto")) || ocrEngines[0];
+                    const rapidEng = ocrEngines.find((e) => e.id === "rapidocr");
+
+                    const handleInstallRapidOcr = async () => {
+                      if (installingRapidOcr) return;
+                      setInstallingRapidOcr(true);
+                      setRapidOcrStatus({ msg: t("ocrInstallingBtn"), ok: true });
+                      try {
+                        const updated = await invoke<OcrEngineOption[]>("install_rapidocr");
+                        setOcrEngines(updated);
+                        await persistConfig({ ...config, ocr_engine: "rapidocr" });
+                      } catch (err) {
+                        setRapidOcrStatus({ msg: String(err), ok: false });
+                      } finally {
+                        setInstallingRapidOcr(false);
+                      }
+                    };
+
+                    const handleUninstallRapidOcr = async () => {
+                      if (installingRapidOcr) return;
+                      setInstallingRapidOcr(true);
+                      try {
+                        const updated = await invoke<OcrEngineOption[]>("uninstall_rapidocr");
+                        setOcrEngines(updated);
+                        if (config.ocr_engine === "rapidocr") {
+                          await persistConfig({ ...config, ocr_engine: "auto" });
+                        }
+                        setRapidOcrStatus(null);
+                      } catch (err) {
+                        setRapidOcrStatus({ msg: String(err), ok: false });
+                      } finally {
+                        setInstallingRapidOcr(false);
+                      }
+                    };
+
+                    return (
+                      <div className="pt-3 border-t border-slate-200/70 dark:border-slate-800/70 space-y-2.5">
+                        <div className="flex items-center justify-between gap-4">
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                              {t("ocrEngineLabel")}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                              {selectedEng?.note}
+                            </div>
+                          </div>
+                          <CustomSelect
+                            className="w-[245px] shrink-0"
+                            menuAlign="right"
+                            value={config.ocr_engine || "auto"}
+                            options={ocrEngines.map((eng) => ({
+                              value: eng.id,
+                              label: eng.available
+                                ? eng.name
+                                : `${eng.name} (${t("ocrEngineNotInstalled")})`,
+                              sublabel: eng.pros,
+                            }))}
+                            onChange={(val) => persistConfig({ ...config, ocr_engine: val })}
+                          />
                         </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                          {ocrEngines.find((e) => e.id === (config.ocr_engine || "auto"))?.note}
-                        </div>
+
+                        {/* Pros & Cons Comparison Box for Selected Engine */}
+                        {selectedEng && (
+                          <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800/80 px-3 py-2.5 space-y-1 text-[11px]">
+                            <div className="flex items-start gap-2">
+                              <span className="shrink-0 px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-medium text-[10px]">
+                                {t("ocrProsLabel")}
+                              </span>
+                              <span className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                                {selectedEng.pros}
+                              </span>
+                            </div>
+                            <div className="flex items-start gap-2">
+                              <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/12 text-amber-700 dark:text-amber-300 font-medium text-[10px]">
+                                {t("ocrConsLabel")}
+                              </span>
+                              <span className="text-slate-500 dark:text-slate-400 leading-relaxed">
+                                {selectedEng.cons}
+                              </span>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* 1-Click RapidOCR Install / Uninstall Row */}
+                        {rapidEng && (!rapidEng.available || rapidEng.managed_installed || rapidOcrStatus) && (
+                          <div className="flex items-center justify-between gap-3 pt-0.5">
+                            <div className="min-w-0 flex-1 text-[11px] truncate">
+                              {rapidOcrStatus ? (
+                                <span
+                                  title={rapidOcrStatus.msg}
+                                  className={
+                                    rapidOcrStatus.ok
+                                      ? "text-blue-600 dark:text-cyan-400"
+                                      : "text-red-500 dark:text-red-400"
+                                  }
+                                >
+                                  {rapidOcrStatus.msg}
+                                </span>
+                              ) : (
+                                <span className="text-slate-500 dark:text-slate-400">
+                                  {rapidEng.note}
+                                </span>
+                              )}
+                            </div>
+
+                            {!rapidEng.available ? (
+                              <button
+                                type="button"
+                                disabled={installingRapidOcr}
+                                onClick={handleInstallRapidOcr}
+                                className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 dark:bg-cyan-500/15 hover:bg-blue-100 dark:hover:bg-cyan-500/25 border border-blue-200 dark:border-cyan-500/30 text-blue-700 dark:text-cyan-300 text-[11px] font-medium transition cursor-pointer disabled:opacity-50"
+                              >
+                                {installingRapidOcr && (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                )}
+                                {installingRapidOcr ? t("ocrInstallingBtn") : t("ocrInstallBtn")}
+                              </button>
+                            ) : rapidEng.managed_installed ? (
+                              <button
+                                type="button"
+                                disabled={installingRapidOcr}
+                                onClick={handleUninstallRapidOcr}
+                                className="shrink-0 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-red-50 dark:hover:bg-red-500/15 text-slate-500 hover:text-red-600 dark:hover:text-red-400 text-[11px] transition cursor-pointer"
+                              >
+                                {t("ocrUninstallBtn")}
+                              </button>
+                            ) : null}
+                          </div>
+                        )}
                       </div>
-                      <CustomSelect
-                        className="w-[235px] shrink-0"
-                        menuAlign="right"
-                        value={config.ocr_engine || "auto"}
-                        options={ocrEngines.map((eng) => ({
-                          value: eng.id,
-                          label: eng.available
-                            ? eng.name
-                            : `${eng.name} (${t("ocrEngineNotInstalled")})`,
-                          sublabel: eng.note,
-                        }))}
-                        onChange={(val) => persistConfig({ ...config, ocr_engine: val })}
-                      />
-                    </div>
-                  )}
+                    );
+                  })()}
                 </div>
               )}
 

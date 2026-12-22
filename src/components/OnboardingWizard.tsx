@@ -351,27 +351,49 @@ export const OnboardingWizard: React.FC<Props> = ({
                       </button>
                     </div>
 
-                    {ocrModeEnabled && ocrEngines.length > 0 && (
-                      <div className="pt-2.5 border-t border-slate-200/70 dark:border-slate-800/70 flex items-center justify-between gap-3">
-                        <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 pl-1">
-                          {t("ocrEngineLabel")}
-                        </span>
-                        <CustomSelect
-                          size="sm"
-                          menuAlign="right"
-                          className="w-[230px] shrink-0"
-                          value={ocrEngine}
-                          options={ocrEngines.map((eng) => ({
-                            value: eng.id,
-                            label: eng.available
-                              ? eng.name
-                              : `${eng.name} (${t("ocrEngineNotInstalled")})`,
-                            sublabel: eng.note,
-                          }))}
-                          onChange={setOcrEngine}
-                        />
-                      </div>
-                    )}
+                    {ocrModeEnabled && ocrEngines.length > 0 && (() => {
+                      const selEng =
+                        ocrEngines.find((e) => e.id === ocrEngine) || ocrEngines[0];
+                      return (
+                        <div className="pt-2.5 border-t border-slate-200/70 dark:border-slate-800/70 space-y-2">
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 pl-1">
+                              {t("ocrEngineLabel")}
+                            </span>
+                            <CustomSelect
+                              size="sm"
+                              menuAlign="right"
+                              className="w-[235px] shrink-0"
+                              value={ocrEngine}
+                              options={ocrEngines.map((eng) => ({
+                                value: eng.id,
+                                label: eng.available
+                                  ? eng.name
+                                  : `${eng.name} (${t("ocrEngineNotInstalled")})`,
+                                sublabel: eng.pros,
+                              }))}
+                              onChange={setOcrEngine}
+                            />
+                          </div>
+                          {selEng && (
+                            <div className="text-[10.5px] text-slate-500 dark:text-slate-400 pl-1 flex flex-col gap-0.5">
+                              <span>
+                                <strong className="text-emerald-600 dark:text-emerald-400">
+                                  {t("ocrProsLabel")}：
+                                </strong>
+                                {selEng.pros}
+                              </span>
+                              <span>
+                                <strong className="text-amber-600 dark:text-amber-400">
+                                  {t("ocrConsLabel")}：
+                                </strong>
+                                {selEng.cons}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
 
