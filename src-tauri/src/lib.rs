@@ -24,7 +24,7 @@ use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, State, Theme, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as AutostartExt};
 use tauri_plugin_dialog::DialogExt;
@@ -632,7 +632,7 @@ fn open_quick_translate(app: AppHandle, state: State<AppState>) -> Result<(), St
 fn open_settings(app: AppHandle, tab: Option<String>) -> Result<(), String> {
     window::open_settings_window(&app)?;
     if let Some(t) = tab {
-        if let Some(win) = app.get_webview_window("main") {
+        if let Some(win) = app.get_webview_window("settings") {
             let _ = win.emit("settings-navigate", t);
         }
     }
@@ -1289,16 +1289,6 @@ fn setup_tray(app: &tauri::App, ai_enabled: bool) -> Result<(), Box<dyn std::err
                 _ => {}
             }
         })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                let _ = window::open_settings_window(tray.app_handle());
-            }
-        })
         .build(app)?;
 
     Ok(())
@@ -1329,6 +1319,9 @@ pub fn run() {
             apply_theme_to_windows(app.handle(), &initial_config.theme);
             window::prewarm_overlay_windows(app.handle());
             feedback::prewarm_toast_window(app.handle());
+            if !permissions::check_permissions().all_granted {
+                let _ = window::open_settings_window(app.handle());
+            }
             Ok(())
         })
         .on_window_event(|win, event| {
