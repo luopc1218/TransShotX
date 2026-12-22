@@ -27,7 +27,7 @@ use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 #[cfg(target_os = "macos")]
 use tauri::ActivationPolicy;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, Theme, WindowEvent};
@@ -636,43 +636,25 @@ fn get_config(state: State<AppState>) -> AppConfig {
     state.config.lock().clone()
 }
 
-fn apply_visibility_preferences(app: &AppHandle, show_in_dock: bool, show_in_tray: bool) {
-    // Safety guard: never allow both Dock/Taskbar and Menu Bar/Tray to be hidden simultaneously
-    let effective_dock = show_in_dock || !show_in_tray;
-    let effective_tray = show_in_tray || !show_in_dock;
-
+fn apply_visibility_preferences(app: &AppHandle, show_in_tray: bool) {
+    // Always run as a pure menu-bar / background utility on macOS (never in Dock)
     #[cfg(target_os = "macos")]
     {
-        let policy = if effective_dock {
-            ActivationPolicy::Regular
-        } else {
-            ActivationPolicy::Accessory
-        };
-        let _ = app.set_activation_policy(policy);
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        if let Some(win) = app.get_webview_window("settings") {
-            let _ = win.set_skip_taskbar(!effective_dock);
-        }
+        let _ = app.set_activation_policy(ActivationPolicy::Accessory);
     }
 
     if let Some(tray) = app.tray_by_id("main-tray") {
-        let _ = tray.set_visible(effective_tray);
+        let _ = tray.set_visible(show_in_tray);
     }
 }
 
 #[tauri::command]
-fn update_config(app: AppHandle, state: State<AppState>, mut config: AppConfig) -> Result<(), String> {
-    if !config.show_in_dock && !config.show_in_tray {
-        config.show_in_tray = true;
-    }
+fn update_config(app: AppHandle, state: State<AppState>, config: AppConfig) -> Result<(), String> {
     save_config(&config)?;
     register_shortcuts(&app, &config);
     apply_theme_to_windows(&app, &config.theme);
     sync_tray_menu(&app, config.ai_enabled);
-    apply_visibility_preferences(&app, config.show_in_dock, config.show_in_tray);
+    apply_visibility_preferences(&app, config.show_in_tray);
     let _ = app.emit("config-updated", &config);
     *state.config.lock() = config;
     Ok(())
@@ -1344,6 +1326,16 @@ fn setup_tray(app: &tauri::App, ai_enabled: bool) -> Result<(), Box<dyn std::err
                 _ => {}
             }
         })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let _ = window::open_settings_window(tray.app_handle());
+            }
+        })
         .build(app)?;
 
     Ok(())
@@ -1372,11 +1364,7 @@ pub fn run() {
             setup_tray(app, initial_config.ai_enabled)?;
             register_shortcuts(app.handle(), &initial_config);
             apply_theme_to_windows(app.handle(), &initial_config.theme);
-            apply_visibility_preferences(
-                app.handle(),
-                initial_config.show_in_dock,
-                initial_config.show_in_tray,
-            );
+            apply_visibility_preferences(app.handle(), initial_config.show_in_tray);
             window::prewarm_overlay_windows(app.handle());
             feedback::prewarm_toast_window(app.handle());
 
