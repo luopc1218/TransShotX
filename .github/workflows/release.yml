@@ -26,6 +26,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -85,6 +87,51 @@ jobs:
           Remove-Item _rapidocr_tmp -Recurse -Force
           Get-ChildItem -Recurse $dst
 
+      - name: Generate release notes from git commits
+        id: notes
+        run: |
+          node -e '
+            const { execSync } = require("child_process");
+            const fs = require("fs");
+            const curTag = process.env.GITHUB_REF_NAME || "";
+            let tags = [];
+            try {
+              tags = execSync("git tag --sort=-v:refname", { encoding: "utf8" }).trim().split(/\r?\n/).filter(Boolean);
+            } catch {}
+            const idx = tags.indexOf(curTag);
+            const prevTag = idx >= 0 ? tags[idx + 1] : tags[0];
+            const range = prevTag ? `${prevTag}..HEAD` : "HEAD~20..HEAD";
+            let raw = "";
+            try {
+              raw = execSync(`git log ${range} --pretty=format:"%s (%h)" --no-merges`, { encoding: "utf8" }).trim();
+            } catch {
+              raw = execSync("git log -n 10 --pretty=format:\"%s (%h)\" --no-merges", { encoding: "utf8" }).trim();
+            }
+            const lines = raw.split(/\r?\n/).filter((l) => l && !/^chore(\(release\))?:\s*(release|bump version)/i.test(l));
+            const buckets = { feat: [], fix: [], perf: [], other: [] };
+            for (const l of lines) {
+              if (/^feat(\([^)]+\))?:/i.test(l)) buckets.feat.push(l);
+              else if (/^fix(\([^)]+\))?:/i.test(l)) buckets.fix.push(l);
+              else if (/^perf(\([^)]+\))?:/i.test(l)) buckets.perf.push(l);
+              else buckets.other.push(l);
+            }
+            const sections = [`## TransShotX ${curTag || "Release"}`];
+            const pushSec = (title, arr) => {
+              if (arr.length) sections.push(`### ${title}\n` + arr.map((x) => `- ${x}`).join("\n"));
+            };
+            pushSec("✨ 新增功能", buckets.feat);
+            pushSec("⚡ 性能优化", buckets.perf);
+            pushSec("🐛 问题修复", buckets.fix);
+            pushSec("📝 其他改进", buckets.other);
+            if (prevTag && curTag) {
+              sections.push(`**完整变更对比**：https://github.com/luopc1218/TransShotX/compare/${prevTag}...${curTag}`);
+            }
+            sections.push("> **macOS 首次安装提示「已损坏」解决方法**：拖入 Applications 后在终端执行 `xattr -cr /Applications/TransShotX.app` 即可正常打开。");
+            const body = sections.join("\n\n");
+            const delim = "RELEASE_NOTES_EOF";
+            fs.appendFileSync(process.env.GITHUB_ENV, `RELEASE_NOTES<<${delim}\n${body}\n${delim}\n`);
+          '
+
       - name: Build and publish Tauri release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -92,21 +139,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: 'TransShotX v__VERSION__'
-          releaseBody: |
-            ## TransShotX v__VERSION__
-
-            轻量级跨平台开源截图、离线 OCR 与 AI 原位译图/修图桌面工具（macOS / Windows / Linux）。
-
-            ### 主要特性
-            - **跨屏截图与实时长截图**：多显示器无缝框选、空格窗口捕捉、像素放大取色、实时滚动长截图（双击完成复制）
-            - **涂鸦与标注**：矩形、箭头、自由画笔、文字标注、智能去底高斯模糊/像素马赛克（支持撤销/重做）
-            - **屏幕悬浮贴图**：Snipaste 风格无边框置顶贴图，等比例缩放
-            - **离线 OCR 分栏提取**：Apple Vision / Windows WinRT（2× 放大与暗色反色增强）/ 一键安装 RapidOCR (PaddleOCR v4)
-            - **0 图片 Token AI 原位译图 & AI 像素修图**：BYOK 支持 OpenAI 兼容 / Google Gemini / Claude，可选关闭 OCR 模式直连视觉大模型
-            - **全局网络代理 & 一键自动更新**：支持 HTTP / HTTPS / SOCKS5 代理，应用内直接检测并一键升级
-            - **多语言与低干扰体验**：简体中文 / English / 日本語、开机静默自启、一键静默保存 PNG
-
-            > **macOS 首次安装提示「已损坏」解决方法**：拖入 Applications 后在终端执行 `xattr -cr /Applications/TransShotX.app` 即可正常打开。
+          releaseBody: ${{ env.RELEASE_NOTES }}
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
