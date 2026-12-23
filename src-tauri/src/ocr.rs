@@ -381,8 +381,7 @@ pub fn install_rapidocr(app: &AppHandle) -> Result<(), String> {
             emit_install_progress(app, "error", &format!("安装失败: {err}"), true, false);
             return Err(format!("安装 RapidOCR 失败: {err}"));
         }
-    } else {
-        let py = sys_py.unwrap();
+    } else if let Some(py) = sys_py {
         emit_install_progress(
             app,
             "create_venv",
@@ -1147,7 +1146,9 @@ fn recognize_tesseract(rgba: &RgbaImage) -> Vec<OcrLine> {
     }
 
     let tsv = String::from_utf8_lossy(&out.stdout);
-    let mut grouped: BTreeMap<(i32, i32, i32), Vec<(f64, f64, f64, f64, String)>> = BTreeMap::new();
+    type LineKey = (i32, i32, i32);
+    type WordBox = (f64, f64, f64, f64, String);
+    let mut grouped: BTreeMap<LineKey, Vec<WordBox>> = BTreeMap::new();
     for line in tsv.lines().skip(1) {
         let cols: Vec<&str> = line.split('\t').collect();
         if cols.len() < 12 {

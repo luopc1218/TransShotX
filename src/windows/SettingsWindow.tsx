@@ -264,7 +264,7 @@ export const SettingsWindow: React.FC = () => {
     setSaving(true);
     try {
       await invoke("update_config", { config: next });
-      setSaveToast("设置已保存");
+      setSaveToast(t("savedToast"));
       setTimeout(() => setSaveToast(""), 1800);
     } catch (err) {
       setActionError(String(err));
@@ -435,7 +435,7 @@ export const SettingsWindow: React.FC = () => {
   if (!config) {
     return (
       <div className="w-screen h-screen bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 flex items-center justify-center text-sm">
-        正在加载 TransShotX...
+        {t("loading")}
       </div>
     );
   }
@@ -1046,7 +1046,7 @@ export const SettingsWindow: React.FC = () => {
                       className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${checkingPerm ? "animate-spin" : ""}`} />
-                      检查
+                      {t("check")}
                     </button>
                     {os === "macos" && (
                       <button
@@ -1057,7 +1057,7 @@ export const SettingsWindow: React.FC = () => {
                         }
                         className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
                       >
-                        系统设置
+                        {t("sysSettings")}
                         <ExternalLink className="w-3 h-3" />
                       </button>
                     )}
@@ -1260,13 +1260,13 @@ export const SettingsWindow: React.FC = () => {
                     }}
                     className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
                   >
-                    更改目录
+                    {t("changeDir")}
                   </button>
                   <button
                     onClick={() => invoke("open_save_dir")}
                     className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
                   >
-                    打开
+                    {t("open")}
                   </button>
                 </div>
               </div>
@@ -1279,10 +1279,10 @@ export const SettingsWindow: React.FC = () => {
                   </div>
                   <div>
                     <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                      本地配置文件
+                      {t("configDirTitle")}
                     </div>
                     <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      查看或备份 config.json
+                      {t("configDirDesc")}
                     </div>
                   </div>
                 </div>
@@ -1290,7 +1290,7 @@ export const SettingsWindow: React.FC = () => {
                   onClick={() => invoke("open_config_dir")}
                   className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
                 >
-                  打开目录
+                  {t("openDir")}
                 </button>
               </div>
             </div>
@@ -1361,11 +1361,11 @@ export const SettingsWindow: React.FC = () => {
                       </label>
                       <CustomSelect
                         value={activeProfile?.id || ""}
-                        placeholder="暂无可用对话模型"
+                        placeholder={t("noChatModelOption")}
                         accent="blue"
                         options={chatProfiles.map((p) => ({
                           value: p.id,
-                          label: p.name || p.model || "未命名模型",
+                          label: p.name || p.model || t("unnamedModel"),
                           sublabel: p.name && p.model ? p.model : undefined,
                         }))}
                         onChange={(val) =>
@@ -1379,13 +1379,13 @@ export const SettingsWindow: React.FC = () => {
                       </label>
                       <CustomSelect
                         value={config.active_image_profile_id || ""}
-                        placeholder="暂不指定"
+                        placeholder={t("notSpecified")}
                         accent="violet"
                         options={[
-                          { value: "", label: "暂不指定" },
+                          { value: "", label: t("notSpecified") },
                           ...imageProfiles.map((p) => ({
                             value: p.id,
-                            label: p.name || p.model || "未命名模型",
+                            label: p.name || p.model || t("unnamedModel"),
                             sublabel: p.name && p.model ? p.model : undefined,
                           })),
                         ]}
@@ -1417,14 +1417,14 @@ export const SettingsWindow: React.FC = () => {
                   <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700/80 bg-white/70 dark:bg-slate-900/40 p-8 text-center space-y-3">
                     <KeyRound className="w-7 h-7 text-slate-400 dark:text-slate-500 mx-auto" />
                     <div className="text-sm font-medium text-slate-800 dark:text-slate-200">
-                      暂无 AI 服务配置
+                      {t("noModelsEmpty")}
                     </div>
                     <button
                       onClick={addCustomProfile}
                       className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:brightness-110 text-white text-xs font-medium cursor-pointer"
                     >
                       <Plus className="w-4 h-4" />
-                      新增模型
+                      {t("addModel")}
                     </button>
                   </div>
                 )}
@@ -1602,12 +1602,14 @@ export const SettingsWindow: React.FC = () => {
                       {/* Row 2: Provider + Multi-Select Capability Tags */}
                       <div className="grid grid-cols-5 gap-3 text-xs">
                         <div className="col-span-3 space-y-1.5">
-                          <label className="block text-slate-500 dark:text-slate-400">接口协议</label>
+                          <label className="block text-slate-500 dark:text-slate-400">
+                            {t("providerLabel")}
+                          </label>
                           <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800">
                             {[
-                              { value: "openai_compatible" as ProviderType, label: "OpenAI 兼容" },
-                              { value: "gemini" as ProviderType, label: "Google Gemini" },
-                              { value: "anthropic" as ProviderType, label: "Claude" },
+                              { value: "openai_compatible" as ProviderType, label: t("providerOpenAI") },
+                              { value: "gemini" as ProviderType, label: t("providerGemini") },
+                              { value: "anthropic" as ProviderType, label: t("providerClaude") },
                             ].map((item) => {
                               const selected = p.provider === item.value;
                               return (
@@ -1630,7 +1632,7 @@ export const SettingsWindow: React.FC = () => {
 
                         <div className="col-span-2 space-y-1.5">
                           <label className="block text-slate-500 dark:text-slate-400">
-                            模型能力（可多选）
+                            {t("capabilitiesLabel")}
                           </label>
                           <div className="flex items-center gap-1.5 h-[36px]">
                             <button
@@ -1643,7 +1645,7 @@ export const SettingsWindow: React.FC = () => {
                               }`}
                             >
                               <MessageSquare className="w-3 h-3" />
-                              对话
+                              {t("capChat")}
                             </button>
                             <button
                               type="button"
@@ -1655,7 +1657,7 @@ export const SettingsWindow: React.FC = () => {
                               }`}
                             >
                               <Eye className="w-3 h-3" />
-                              视觉
+                              {t("capVision")}
                             </button>
                             <button
                               type="button"
@@ -1667,7 +1669,7 @@ export const SettingsWindow: React.FC = () => {
                               }`}
                             >
                               <Wand2 className="w-3 h-3" />
-                              生图
+                              {t("capImage")}
                             </button>
                           </div>
                         </div>
@@ -1676,7 +1678,7 @@ export const SettingsWindow: React.FC = () => {
                       {canImage && (
                         <div className="flex items-center gap-1.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/25 px-3 py-1.5 text-[11px] text-amber-700 dark:text-amber-300">
                           <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                          <span>生图能力专用于 AI 像素修图高级功能，Token 消耗较高且生成速度较慢</span>
+                          <span>{t("imageCostWarn")}</span>
                         </div>
                       )}
 
@@ -1690,7 +1692,7 @@ export const SettingsWindow: React.FC = () => {
                               onClick={() => updateProfile(p.id, { base_url: officialBaseUrl }, true)}
                               className="text-[11px] text-blue-600 dark:text-cyan-400 hover:underline cursor-pointer"
                             >
-                              填入官方地址
+                              {t("fillOfficialUrl")}
                             </button>
                           )}
                         </div>
@@ -1735,7 +1737,9 @@ export const SettingsWindow: React.FC = () => {
 
                         <div className="relative">
                           <div className="flex items-center justify-between mb-1">
-                            <label className="text-slate-500 dark:text-slate-400">模型名称 (Model)</label>
+                            <label className="text-slate-500 dark:text-slate-400">
+                              {t("modelNameLabel")}
+                            </label>
                             <button
                               type="button"
                               onClick={() => handleFetchModels(p)}
@@ -1745,7 +1749,7 @@ export const SettingsWindow: React.FC = () => {
                               <RefreshCw
                                 className={`w-3 h-3 ${fetchingModelsId === p.id ? "animate-spin" : ""}`}
                               />
-                              拉取模型
+                              {t("fetchModels")}
                             </button>
                           </div>
                           <input
@@ -1783,7 +1787,7 @@ export const SettingsWindow: React.FC = () => {
                                     <span className="truncate">{m}</span>
                                     {looksImage && (
                                       <span className="shrink-0 font-sans text-[10px] px-1.5 py-0.5 rounded bg-violet-100 dark:bg-violet-500/20 text-violet-700 dark:text-violet-300">
-                                        生图
+                                        {t("imageTag")}
                                       </span>
                                     )}
                                   </button>
@@ -1809,13 +1813,13 @@ export const SettingsWindow: React.FC = () => {
                             <ChevronRight className="w-3.5 h-3.5" />
                           )}
                           <Sliders className="w-3 h-3" />
-                          <span>高级设置</span>
+                          <span>{t("advancedSettings")}</span>
                           {(p.temperature != null ||
                             p.top_p != null ||
                             p.max_tokens != null ||
                             p.timeout_secs != null) && (
                             <span className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-cyan-500/15 text-blue-600 dark:text-cyan-300 text-[10px]">
-                              已自定义
+                              {t("customized")}
                             </span>
                           )}
                         </button>
@@ -1826,11 +1830,11 @@ export const SettingsWindow: React.FC = () => {
                             <div className="space-y-1">
                               <div className="flex items-center justify-between">
                                 <label className="text-slate-500 dark:text-slate-400">
-                                  Temperature（温度）
+                                  {t("temperatureLabel")}
                                 </label>
                                 <div className="flex items-center gap-1.5">
                                   <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300">
-                                    {p.temperature != null ? p.temperature.toFixed(1) : "默认"}
+                                    {p.temperature != null ? p.temperature.toFixed(1) : t("defaultVal")}
                                   </span>
                                   {p.temperature != null && (
                                     <button
@@ -1840,7 +1844,7 @@ export const SettingsWindow: React.FC = () => {
                                       }
                                       className="text-[10px] text-blue-600 dark:text-cyan-400 hover:underline cursor-pointer"
                                     >
-                                      重置
+                                      {t("reset")}
                                     </button>
                                   )}
                                 </div>
@@ -1865,11 +1869,11 @@ export const SettingsWindow: React.FC = () => {
                             <div className="space-y-1">
                               <div className="flex items-center justify-between">
                                 <label className="text-slate-500 dark:text-slate-400">
-                                  Top P（核采样）
+                                  {t("topPLabel")}
                                 </label>
                                 <div className="flex items-center gap-1.5">
                                   <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300">
-                                    {p.top_p != null ? p.top_p.toFixed(2) : "默认"}
+                                    {p.top_p != null ? p.top_p.toFixed(2) : t("defaultVal")}
                                   </span>
                                   {p.top_p != null && (
                                     <button
@@ -1877,7 +1881,7 @@ export const SettingsWindow: React.FC = () => {
                                       onClick={() => updateProfile(p.id, { top_p: null }, true)}
                                       className="text-[10px] text-blue-600 dark:text-cyan-400 hover:underline cursor-pointer"
                                     >
-                                      重置
+                                      {t("reset")}
                                     </button>
                                   )}
                                 </div>
@@ -1899,7 +1903,7 @@ export const SettingsWindow: React.FC = () => {
                             {/* Max Tokens */}
                             <div>
                               <label className="block text-slate-500 dark:text-slate-400 mb-1">
-                                最大输出 Token（留空默认）
+                                {t("maxTokensLabel")}
                               </label>
                               <input
                                 type="number"
@@ -1921,7 +1925,7 @@ export const SettingsWindow: React.FC = () => {
                             {/* Timeout */}
                             <div>
                               <label className="block text-slate-500 dark:text-slate-400 mb-1">
-                                请求超时（秒）
+                                {t("timeoutLabel")}
                               </label>
                               <input
                                 type="number"
@@ -2035,20 +2039,20 @@ export const SettingsWindow: React.FC = () => {
                             className={`truncate ${!isRecording && !value ? "font-sans text-slate-400 dark:text-slate-500" : ""}`}
                           >
                             {isRecording
-                              ? "请按下快捷键组合..."
+                              ? t("scPressKeys")
                               : value
                                 ? formatShortcut(value, os)
-                                : "未绑定"}
+                                : t("scUnbound")}
                           </span>
 
                           {isRecording ? (
                             <span className="text-[10px] font-sans text-blue-500 dark:text-cyan-400 shrink-0">
-                              Esc 取消
+                              {t("scEscCancel")}
                             </span>
                           ) : value ? (
                             <button
                               type="button"
-                              title="清空此快捷键"
+                              title={t("scClear")}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 persistConfig({
@@ -2062,7 +2066,7 @@ export const SettingsWindow: React.FC = () => {
                             </button>
                           ) : (
                             <span className="text-[10px] font-sans text-slate-400 shrink-0">
-                              点击录制
+                              {t("scClickRecord")}
                             </span>
                           )}
                         </div>

@@ -297,7 +297,7 @@ export const QuickTranslateWindow: React.FC = () => {
               value={profileId}
               options={chatProfiles.map((p) => ({
                 value: p.id,
-                label: p.name || p.model || "未命名模型",
+                label: p.name || p.model || t("unnamedModel"),
               }))}
               onChange={setProfileId}
             />
@@ -319,7 +319,7 @@ export const QuickTranslateWindow: React.FC = () => {
           </button>
           {!isMac && (
             <button
-              title="隐藏 (Esc)"
+              title={t("escHide")}
               onClick={() => getCurrentWindow().hide()}
               className="p-1.5 rounded-lg hover:bg-red-500 hover:text-white text-slate-500 dark:text-slate-400 transition cursor-pointer"
             >
@@ -367,21 +367,21 @@ export const QuickTranslateWindow: React.FC = () => {
         {(translation || isTranslating) && (
           <div className="rounded-xl bg-white/90 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800/90 p-3 space-y-2 shadow-xs">
             <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-              <span className="text-blue-600 dark:text-cyan-400 font-medium">翻译结果</span>
+              <span className="text-blue-600 dark:text-cyan-400 font-medium">{t("translateResult")}</span>
               <div className="flex items-center gap-1.5">
                 <button
                   onClick={() => setShowQa((v) => !v)}
                   className="flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer"
                 >
                   <MessageSquare className="w-3 h-3 text-blue-600 dark:text-cyan-400" />
-                  临时追问
+                  {t("followUpQa")}
                 </button>
                 <button
                   onClick={handleCopy}
                   className="flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer"
                 >
                   {copied ? <Check className="w-3 h-3 text-emerald-500 dark:text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                  {copied ? "已复制" : "复制"}
+                  {copied ? t("copied") : t("copy")}
                 </button>
               </div>
             </div>

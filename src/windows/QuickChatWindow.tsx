@@ -228,7 +228,7 @@ export const QuickChatWindow: React.FC = () => {
               value={profileId}
               options={chatProfiles.map((p) => ({
                 value: p.id,
-                label: p.name || p.model || "未命名模型",
+                label: p.name || p.model || t("unnamedModel"),
               }))}
               onChange={setProfileId}
             />
@@ -240,10 +240,10 @@ export const QuickChatWindow: React.FC = () => {
               className="w-[110px]"
               value={presetId}
               options={[
-                { value: "", label: "默认助手" },
+                { value: "", label: t("defaultAssistant") },
                 ...config.presets.map((p) => ({
                   value: p.id,
-                  label: p.name || "未命名场景",
+                  label: p.name || t("unnamedPreset"),
                 })),
               ]}
               onChange={setPresetId}
@@ -258,7 +258,7 @@ export const QuickChatWindow: React.FC = () => {
             <Trash2 className="w-3.5 h-3.5" />
           </button>
           <button
-            title="打开设置"
+            title={t("openSettings")}
             onClick={() => invoke("open_settings")}
             className="p-1.5 rounded-lg hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 transition cursor-pointer"
           >
@@ -266,7 +266,7 @@ export const QuickChatWindow: React.FC = () => {
           </button>
           {!isMac && (
             <button
-              title="隐藏 (Esc)"
+              title={t("escHide")}
               onClick={() => getCurrentWindow().hide()}
               className="p-1.5 rounded-lg hover:bg-red-500 hover:text-white text-slate-500 dark:text-slate-400 transition cursor-pointer"
             >
@@ -282,7 +282,7 @@ export const QuickChatWindow: React.FC = () => {
           <div className="h-full flex flex-col items-center justify-center text-center text-slate-400 dark:text-slate-500 space-y-2">
             <Sparkles className="w-6 h-6 text-blue-500/70 dark:text-cyan-400/70" />
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              开始对话
+              {t("startChat")}
             </div>
           </div>
         )}
@@ -312,7 +312,7 @@ export const QuickChatWindow: React.FC = () => {
                       ) : (
                         <Copy className="w-3 h-3" />
                       )}
-                      {copiedIdx === idx ? "已复制" : "复制"}
+                      {copiedIdx === idx ? t("copied") : t("copy")}
                     </button>
                   </div>
                 )}

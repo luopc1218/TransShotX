@@ -14,7 +14,8 @@ static OVERLAY_SESSION_ID: AtomicU64 = AtomicU64::new(0);
 static SCROLL_MASK_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SCROLL_IS_PASSTHROUGH: AtomicBool = AtomicBool::new(false);
 static SCROLL_PASSTHROUGH_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
-static OVERLAY_BOUNDS_CACHE: Lazy<Mutex<HashMap<String, (i32, i32, u32, u32)>>> =
+type OverlayBounds = (i32, i32, u32, u32);
+static OVERLAY_BOUNDS_CACHE: Lazy<Mutex<HashMap<String, OverlayBounds>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
 fn now_unix_ms() -> u64 {
@@ -38,10 +39,7 @@ pub fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) {
         let _ = win.run_on_main_thread(move || unsafe {
             if let Ok(ns_win) = win_clone.ns_window() {
                 if !ns_win.is_null() {
-                    transshotx_macos_set_window_capture_excluded(
-                        ns_win as *mut std::ffi::c_void,
-                        excluded,
-                    );
+                    transshotx_macos_set_window_capture_excluded(ns_win, excluded);
                 }
             }
         });
@@ -101,30 +99,26 @@ pub fn configure_macos_overlay_window(win: &tauri::WebviewWindow, activate_app: 
         let send_usize: MsgSendUsize = std::mem::transmute(objc_msgSend as *const ());
 
         if activate_app {
-            let ns_app_cls = objc_getClass(b"NSApplication\0".as_ptr() as *const c_char);
-            let shared_sel = sel_registerName(b"sharedApplication\0".as_ptr() as *const c_char);
+            let ns_app_cls = objc_getClass(c"NSApplication".as_ptr());
+            let shared_sel = sel_registerName(c"sharedApplication".as_ptr());
             let ns_app = send_id(ns_app_cls, shared_sel);
             if !ns_app.is_null() {
-                let activate_sel =
-                    sel_registerName(b"activateIgnoringOtherApps:\0".as_ptr() as *const c_char);
+                let activate_sel = sel_registerName(c"activateIgnoringOtherApps:".as_ptr());
                 send_bool(ns_app, activate_sel, true);
             }
         }
 
         if let Ok(ns_win) = win_clone.ns_window() {
-            let ns_win = ns_win as *mut c_void;
             if !ns_win.is_null() {
                 // NSScreenSaverWindowLevel (1000) > NSMainMenuWindowLevel (24) > NSDockWindowLevel (20)
-                let level_sel = sel_registerName(b"setLevel:\0".as_ptr() as *const c_char);
+                let level_sel = sel_registerName(c"setLevel:".as_ptr());
                 send_isize(ns_win, level_sel, 1000);
 
                 // CanJoinAllSpaces (1<<0) | Stationary (1<<4) | FullScreenAuxiliary (1<<8)
-                let behavior_sel =
-                    sel_registerName(b"setCollectionBehavior:\0".as_ptr() as *const c_char);
+                let behavior_sel = sel_registerName(c"setCollectionBehavior:".as_ptr());
                 send_usize(ns_win, behavior_sel, (1 << 0) | (1 << 4) | (1 << 8));
 
-                let mouse_moved_sel =
-                    sel_registerName(b"setAcceptsMouseMovedEvents:\0".as_ptr() as *const c_char);
+                let mouse_moved_sel = sel_registerName(c"setAcceptsMouseMovedEvents:".as_ptr());
                 send_bool(ns_win, mouse_moved_sel, true);
 
                 if activate_app {
@@ -159,12 +153,10 @@ pub fn elevate_macos_window_level(win: &tauri::WebviewWindow, level: isize) {
         let send_isize: MsgSendIsize = std::mem::transmute(objc_msgSend as *const ());
         let send_usize: MsgSendUsize = std::mem::transmute(objc_msgSend as *const ());
         if let Ok(ns_win) = win_clone.ns_window() {
-            let ns_win = ns_win as *mut c_void;
             if !ns_win.is_null() {
-                let level_sel = sel_registerName(b"setLevel:\0".as_ptr() as *const c_char);
+                let level_sel = sel_registerName(c"setLevel:".as_ptr());
                 send_isize(ns_win, level_sel, level);
-                let behavior_sel =
-                    sel_registerName(b"setCollectionBehavior:\0".as_ptr() as *const c_char);
+                let behavior_sel = sel_registerName(c"setCollectionBehavior:".as_ptr());
                 send_usize(ns_win, behavior_sel, (1 << 0) | (1 << 4) | (1 << 8));
             }
         }
@@ -412,7 +404,7 @@ pub fn enter_scroll_mask_mode(app: &AppHandle, gx: f64, gy: f64, gw: f64, gh: f6
             #[cfg(target_os = "macos")]
             let recent_os_scroll = unsafe {
                 let age = transshotx_macos_last_scroll_ms();
-                age >= 0 && age < 260
+                (0..260).contains(&age)
             };
             #[cfg(not(target_os = "macos"))]
             let recent_os_scroll = false;
@@ -646,71 +638,6 @@ pub fn toggle_quick_translate_window(app: &AppHandle) -> Result<(), String> {
     sync_macos_activation_policy(app);
     let _ = win.set_focus();
     Ok(())
-}
-
-/// Borderless fullscreen image preview window (no OS Space-switch animation, covers Dock & Menu Bar on macOS)
-pub fn open_fullscreen_preview_window(app: &AppHandle, caller_label: &str) -> Result<(), String> {
-    let target_monitor = app
-        .get_webview_window(caller_label)
-        .and_then(|w| w.current_monitor().ok().flatten())
-        .or_else(|| app.primary_monitor().ok().flatten())
-        .or_else(|| app.available_monitors().ok().and_then(|m| m.into_iter().next()));
-
-    let (pos_x, pos_y, width, height, sf) = if let Some(m) = target_monitor {
-        let sf = m.scale_factor().max(1.0);
-        let p = m.position();
-        let s = m.size();
-        (p.x, p.y, s.width, s.height, sf)
-    } else {
-        (0, 0, 1440, 900, 1.0)
-    };
-
-    if let Some(win) = app.get_webview_window("preview-fullscreen") {
-        #[cfg(target_os = "macos")]
-        {
-            let _ = win.set_position(LogicalPosition::new(pos_x as f64 / sf, pos_y as f64 / sf));
-            let _ = win.set_size(LogicalSize::new(width as f64 / sf, height as f64 / sf));
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = sf;
-            let _ = win.set_position(PhysicalPosition::new(pos_x, pos_y));
-            let _ = win.set_size(PhysicalSize::new(width, height));
-        }
-        let _ = app.emit_to("preview-fullscreen", "preview-refresh", ());
-        let _ = win.show();
-        configure_macos_overlay_window(&win, true);
-        let _ = win.set_focus();
-        return Ok(());
-    }
-
-    let win = WebviewWindowBuilder::new(
-        app,
-        "preview-fullscreen",
-        WebviewUrl::App("/?window=preview-fullscreen".into()),
-    )
-    .title("TransShotX Preview")
-    .decorations(false)
-    .transparent(true)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .resizable(false)
-    .shadow(false)
-    .position(pos_x as f64 / sf, pos_y as f64 / sf)
-    .inner_size(width as f64 / sf, height as f64 / sf)
-    .focused(true)
-    .build()
-    .map_err(|e| format!("Failed to open preview window: {e}"))?;
-
-    configure_macos_overlay_window(&win, true);
-    let _ = win.set_focus();
-    Ok(())
-}
-
-pub fn close_fullscreen_preview_window(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window("preview-fullscreen") {
-        let _ = win.hide();
-    }
 }
 
 pub fn open_ocr_result_window(app: &AppHandle) -> Result<(), String> {

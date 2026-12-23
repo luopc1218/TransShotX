@@ -1,24 +1,43 @@
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::time::Duration;
 
 static ACTIVE_PROXY: Lazy<Mutex<(String, String)>> =
     Lazy::new(|| Mutex::new(("system".into(), String::new())));
 
+type HttpClientCacheKey = (String, String, u64);
+static HTTP_CLIENT_POOL: Lazy<Mutex<HashMap<HttpClientCacheKey, reqwest::Client>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
 pub fn sync_active_proxy(mode: &str, url: &str) {
+    let next_mode = mode.trim().to_string();
+    let next_url = url.trim().to_string();
     let mut g = ACTIVE_PROXY.lock();
-    g.0 = mode.trim().to_string();
-    g.1 = url.trim().to_string();
+    if g.0 != next_mode || g.1 != next_url {
+        g.0 = next_mode;
+        g.1 = next_url;
+        // Invalidate pooled HTTP clients so new proxy settings take effect immediately
+        HTTP_CLIENT_POOL.lock().clear();
+    }
 }
 
-/// Build a reqwest::Client that universally obeys the user's proxy preference
-/// (`system` | `direct` | `custom` HTTP / HTTPS / SOCKS5).
+/// Return a pooled `reqwest::Client` that reuses live TCP/TLS Keep-Alive connections
+/// and obeys the user's proxy preference (`system` | `direct` | `custom`).
 pub fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
     let (mode, url) = ACTIVE_PROXY.lock().clone();
+    let key = (mode.clone(), url.clone(), timeout_secs);
+    if let Some(existing) = HTTP_CLIENT_POOL.lock().get(&key) {
+        return Ok(existing.clone());
+    }
+
     let mut builder = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .timeout(Duration::from_secs(timeout_secs))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(60))
         .user_agent("TransShotX");
 
     match mode.as_str() {
@@ -40,9 +59,15 @@ pub fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
         _ => {}
     }
 
-    builder
+    let client = builder
         .build()
-        .map_err(|e| format!("HTTP client error: {e}"))
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let mut pool = HTTP_CLIENT_POOL.lock();
+    if pool.len() > 16 {
+        pool.clear();
+    }
+    pool.insert(key, client.clone());
+    Ok(client)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

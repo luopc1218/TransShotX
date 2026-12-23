@@ -122,7 +122,9 @@ fn detect_uniform_background(img: &RgbaImage) -> Option<[u8; 3]> {
     }
 
     // Quantize into 8-step buckets to find the dominant (mode) perimeter color
-    let mut counts: HashMap<(u8, u8, u8), (usize, u64, u64, u64)> = HashMap::new();
+    type BucketKey = (u8, u8, u8);
+    type BucketStats = (usize, u64, u64, u64);
+    let mut counts: HashMap<BucketKey, BucketStats> = HashMap::new();
     for s in &samples {
         let key = (s[0] >> 3, s[1] >> 3, s[2] >> 3);
         let entry = counts.entry(key).or_insert((0, 0, 0, 0));
@@ -343,6 +345,7 @@ impl CaptureStore {
     /// Render a real pixel-accurate blur/mosaic patch for the given global rect & style.
     /// Automatically knocks out uniform background pixels so ONLY the actual content (text/icons)
     /// is redacted without leaving a dark/discolored rectangular box backdrop.
+    #[allow(clippy::too_many_arguments)]
     pub fn render_blur_patch(
         &self,
         gx: f64,
@@ -557,7 +560,7 @@ impl CaptureStore {
                 }
             };
             *self.visible_windows.lock() = out.clone();
-            return out;
+            out
         }
 
         #[cfg(not(target_os = "macos"))]

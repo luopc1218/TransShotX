@@ -35,12 +35,6 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct PreviewPayload {
-    pub image_data_url: String,
-    pub original_image_url: Option<String>,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct OcrPopupPayload {
     pub engine: String,
     pub text: String,
@@ -54,7 +48,6 @@ pub struct AppState {
     pub config: Mutex<AppConfig>,
     pub capture: CaptureStore,
     pub overlay_active: Arc<AtomicBool>,
-    pub preview_payload: Mutex<Option<PreviewPayload>>,
     pub ocr_popup_payload: Mutex<Option<OcrPopupPayload>>,
     pub scroll_capture: scroll_capture::ScrollCaptureState,
 }
@@ -637,7 +630,7 @@ fn pick_platform_release_asset(assets: &[serde_json::Value]) -> Option<(String, 
                 return Some(hit);
             }
         }
-        return find_suffix("_aarch64.dmg").or_else(|| find_suffix(".dmg"));
+        find_suffix("_aarch64.dmg").or_else(|| find_suffix(".dmg"))
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -646,7 +639,7 @@ fn pick_platform_release_asset(assets: &[serde_json::Value]) -> Option<(String, 
                 return Some(hit);
             }
         }
-        return find_suffix("_amd64.deb").or_else(|| find_suffix(".AppImage"));
+        find_suffix("_amd64.deb").or_else(|| find_suffix(".AppImage"))
     }
 }
 
@@ -1006,6 +999,7 @@ fn open_settings(app: AppHandle, tab: Option<String>) -> Result<(), String> {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn render_blur_patch(
     app: AppHandle,
     gx: f64,
@@ -1247,10 +1241,10 @@ async fn complete_region_capture(
             }
             _ => {
                 // pin_translate
-                if cfg.clipboard_policy == ClipboardPolicy::AutoImage {
-                    if clipboard::copy_rgba_image(&pinned.rgba).is_ok() {
-                        feedback::notify_clipboard_copied(&app, "截图已复制到剪贴板");
-                    }
+                if cfg.clipboard_policy == ClipboardPolicy::AutoImage
+                    && clipboard::copy_rgba_image(&pinned.rgba).is_ok()
+                {
+                    feedback::notify_clipboard_copied(&app, "截图已复制到剪贴板");
                 }
                 window::open_pin_window(
                     &app,
@@ -1530,31 +1524,6 @@ async fn ai_edit_image(
 }
 
 #[tauri::command]
-fn open_fullscreen_preview(
-    app: AppHandle,
-    state: State<AppState>,
-    caller_label: String,
-    image_data_url: String,
-    original_image_url: Option<String>,
-) -> Result<(), String> {
-    *state.preview_payload.lock() = Some(PreviewPayload {
-        image_data_url,
-        original_image_url,
-    });
-    window::open_fullscreen_preview_window(&app, &caller_label)
-}
-
-#[tauri::command]
-fn get_fullscreen_preview(state: State<AppState>) -> Option<PreviewPayload> {
-    state.preview_payload.lock().clone()
-}
-
-#[tauri::command]
-fn close_fullscreen_preview(app: AppHandle) {
-    window::close_fullscreen_preview_window(&app);
-}
-
-#[tauri::command]
 async fn ai_translate_image_inplace(
     state: State<'_, AppState>,
     request: InplaceTranslateRequest,
@@ -1793,7 +1762,6 @@ pub fn run() {
         config: Mutex::new(initial_config.clone()),
         capture: CaptureStore::default(),
         overlay_active: Arc::new(AtomicBool::new(false)),
-        preview_payload: Mutex::new(None),
         ocr_popup_payload: Mutex::new(None),
         scroll_capture: scroll_capture::ScrollCaptureState::default(),
     };
@@ -1900,9 +1868,6 @@ pub fn run() {
             start_ai_stream,
             ai_edit_image,
             ai_translate_image_inplace,
-            open_fullscreen_preview,
-            get_fullscreen_preview,
-            close_fullscreen_preview,
         ])
         .build(tauri::generate_context!())
         .expect("error while building TransShotX")

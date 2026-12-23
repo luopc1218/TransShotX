@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Copy, Check, Download, X } from "lucide-react";
 import { isCloseWindowShortcut } from "../utils/shortcuts";
 import type { PinnedImagePayload } from "../types";
+import { useI18n } from "../i18n";
 
 interface Props {
   imageId: string;
@@ -12,6 +13,7 @@ interface Props {
 type Corner = "nw" | "ne" | "sw" | "se";
 
 export const StickyPinWindow: React.FC<Props> = ({ imageId }) => {
+  const { t } = useI18n();
   const [image, setImage] = useState<PinnedImagePayload | null>(null);
   const [copied, setCopied] = useState(false);
   const aspectRef = useRef<number>(1);
@@ -200,7 +202,7 @@ export const StickyPinWindow: React.FC<Props> = ({ imageId }) => {
       >
         <button
           type="button"
-          title="复制到剪贴板"
+          title={t("copyImage")}
           onClick={handleCopy}
           className="p-1 rounded-md text-white/90 hover:bg-white/20 transition cursor-pointer"
         >
@@ -212,7 +214,7 @@ export const StickyPinWindow: React.FC<Props> = ({ imageId }) => {
         </button>
         <button
           type="button"
-          title="保存图片"
+          title={t("save")}
           onClick={handleSave}
           className="p-1 rounded-md text-white/90 hover:bg-white/20 transition cursor-pointer"
         >
@@ -220,7 +222,7 @@ export const StickyPinWindow: React.FC<Props> = ({ imageId }) => {
         </button>
         <button
           type="button"
-          title="关闭贴图 (Esc)"
+          title={`${t("close")} (Esc)`}
           onClick={(e) => {
             e.stopPropagation();
             handleClose();

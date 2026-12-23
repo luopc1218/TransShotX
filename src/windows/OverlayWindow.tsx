@@ -1689,7 +1689,7 @@ export const OverlayWindow: React.FC = () => {
                 #000000
               </span>
             </div>
-            <span className="text-[9px] text-slate-400 font-sans">C 复制</span>
+            <span className="text-[9px] text-slate-400 font-sans">{t("hexCopyHint")}</span>
           </div>
           <div ref={magCoordRef} className="text-[9px] text-slate-400">
             0, 0
@@ -1840,7 +1840,7 @@ export const OverlayWindow: React.FC = () => {
           </button>
 
           <button
-            title="复制到剪贴板"
+            title={t("copyImage")}
             onClick={() => handleAction("copy_only")}
             disabled={submitting}
             className="p-1.5 rounded-lg hover:bg-slate-200/80 dark:hover:bg-slate-800 transition cursor-pointer"
@@ -1849,7 +1849,7 @@ export const OverlayWindow: React.FC = () => {
           </button>
 
           <button
-            title="另存为 PNG"
+            title={t("save")}
             onClick={() => handleAction("save_only")}
             disabled={submitting}
             className="p-1.5 rounded-lg hover:bg-slate-200/80 dark:hover:bg-slate-800 transition cursor-pointer"
@@ -1858,7 +1858,7 @@ export const OverlayWindow: React.FC = () => {
           </button>
 
             <button
-              title="取消 (Esc)"
+              title={`${t("cancel")} (Esc)`}
               onClick={() => invoke("cancel_overlay")}
               className="p-1.5 rounded-lg hover:bg-red-500/15 hover:text-red-500 dark:hover:text-red-400 transition cursor-pointer"
             >

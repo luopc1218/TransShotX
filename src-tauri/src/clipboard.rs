@@ -11,10 +11,14 @@ static CLIPBOARD: Lazy<Mutex<Option<Clipboard>>> = Lazy::new(|| Mutex::new(None)
 
 fn with_clipboard<T>(f: impl FnOnce(&mut Clipboard) -> Result<T, String>) -> Result<T, String> {
     let mut guard = CLIPBOARD.lock();
-    if guard.is_none() {
-        *guard = Some(Clipboard::new().map_err(|e| format!("Clipboard init failed: {e}"))?);
-    }
-    let res = f(guard.as_mut().unwrap());
+    let cb = match guard.as_mut() {
+        Some(cb) => cb,
+        None => {
+            let created = Clipboard::new().map_err(|e| format!("Clipboard init failed: {e}"))?;
+            guard.insert(created)
+        }
+    };
+    let res = f(cb);
     if res.is_err() {
         // Re-create handle on next call in case OS display/clipboard session reset
         *guard = None;
