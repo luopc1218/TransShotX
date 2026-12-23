@@ -13,6 +13,18 @@ export function resolveUiLocale(pref?: string | null): ResolvedLocale {
   return "en";
 }
 
+export function resolveTargetLanguage(
+  pref?: string | null,
+  uiLanguage?: string | null
+): string {
+  const trimmed = (pref || "").trim();
+  if (trimmed && trimmed !== "auto") return trimmed;
+  const locale = resolveUiLocale(uiLanguage);
+  if (locale === "ja") return "日本語";
+  if (locale === "en") return "English";
+  return "简体中文";
+}
+
 const zhCN = {
   // Common
   loading: "正在加载 TransShotX...",
@@ -30,7 +42,7 @@ const zhCN = {
   reset: "重置",
   unconfigured: "未配置",
   unnamedModel: "未命名模型",
-  unnamedPreset: "未命名场景",
+  unnamedPreset: "未命名预设",
   defaultGeneral: "默认通用",
   defaultAssistant: "默认助手",
   settings: "设置",
@@ -40,11 +52,11 @@ const zhCN = {
   tabGeneral: "通用",
   tabModels: "AI 模型 & Key",
   tabShortcuts: "外观与快捷键",
-  tabPresets: "场景与游戏术语表",
+  tabPresets: "AI 个性化",
   headerGeneral: "通用设置",
   headerModels: "AI 服务商与 API Key 配置 (BYOK)",
   headerShortcuts: "外观主题与全局快捷键",
-  headerPresets: "翻译场景预设与游戏专有名词表",
+  headerPresets: "AI 个性化与提示词预设",
   themeLight: "亮色",
   themeDark: "暗色",
   themeAuto: "自动",
@@ -106,6 +118,8 @@ const zhCN = {
 
   // Models Settings
   targetLangTitle: "默认翻译目标语言",
+  targetLangAuto: "自动（跟随界面语言）",
+  targetLangAutoShort: "自动",
   defaultAssignTitle: "默认模型分配",
   defaultChatModel: "默认对话 / 翻译模型",
   defaultImageModel: "默认修图 / 生图模型（可选）",
@@ -153,15 +167,18 @@ const zhCN = {
   scClickRecord: "点击录制",
   scClear: "清空此快捷键",
 
-  // Presets Settings
-  addPreset: "新增场景",
-  noPresetsEmpty: "暂无自定义场景",
-  presetNamePlaceholder: "场景名称（如：某款 RPG 游戏）",
-  defaultPreset: "默认场景",
+  // Presets Settings (AI Personalization)
+  presetsIntro: "自定义 AI 的回复角色、翻译语气与专业术语偏好，适用于截图翻译、快速对话与文本翻译。",
+  presetsQuickTemplates: "快速添加常用预设",
+  addPreset: "新增自定义预设",
+  noPresetsEmpty: "暂无个性化预设，当前将使用默认通用风格",
+  presetNamePlaceholder: "预设名称（如：技术文档 / 学术论文 / 商务润色）",
+  defaultPreset: "当前默认",
   setDefault: "设为默认",
-  systemPromptLabel: "System Prompt（翻译风格指令）",
-  systemPromptPlaceholder: "例如：请保留游戏角色名与台词口吻，翻译为自然流畅的中文。",
-  glossaryLabel: "游戏术语表 / 专有名词对照（每行一条，如 HP -> 生命值）",
+  systemPromptLabel: "系统指令（System Prompt · 决定 AI 语气、风格与角色）",
+  systemPromptPlaceholder: "例如：请使用简洁专业的技术文档风格，保留代码标识符、API 名称与常见缩写不翻译。",
+  glossaryLabel: "专有名词对照表（可选，每行一条，如 Prompt -> 提示词）",
+  glossaryPlaceholder: "例：Prompt -> 提示词\nToken -> 词元",
 
   // Overlay
   overlayAiTranslate: "AI 识图翻译",
@@ -276,11 +293,11 @@ const en: Record<DictKey, string> = {
   tabGeneral: "General",
   tabModels: "AI Models & Keys",
   tabShortcuts: "Appearance & Shortcuts",
-  tabPresets: "Presets & Glossary",
+  tabPresets: "AI Personalization",
   headerGeneral: "General Settings",
   headerModels: "AI Providers & API Keys (BYOK)",
   headerShortcuts: "Theme & Global Shortcuts",
-  headerPresets: "Translation Presets & Game Glossary",
+  headerPresets: "AI Personalization & Custom Prompts",
   themeLight: "Light",
   themeDark: "Dark",
   themeAuto: "Auto",
@@ -340,6 +357,8 @@ const en: Record<DictKey, string> = {
   openDir: "Open Folder",
 
   targetLangTitle: "Default Target Language",
+  targetLangAuto: "Auto (Follow UI Language)",
+  targetLangAutoShort: "Auto",
   defaultAssignTitle: "Default Model Assignment",
   defaultChatModel: "Default Chat / Translate Model",
   defaultImageModel: "Default Image Edit Model (Optional)",
@@ -386,14 +405,17 @@ const en: Record<DictKey, string> = {
   scClickRecord: "Record",
   scClear: "Clear shortcut",
 
-  addPreset: "Add Preset",
-  noPresetsEmpty: "No custom presets yet",
-  presetNamePlaceholder: "Preset name (e.g. RPG Game)",
+  presetsIntro: "Customize AI tone, persona, system instructions, and domain terminology for translation and chat.",
+  presetsQuickTemplates: "Quick Templates",
+  addPreset: "New Custom Preset",
+  noPresetsEmpty: "No custom presets yet — using default general style",
+  presetNamePlaceholder: "Preset name (e.g. Tech Docs / Academic / Concise)",
   defaultPreset: "Default",
   setDefault: "Set Default",
-  systemPromptLabel: "System Prompt (Translation Style)",
-  systemPromptPlaceholder: "e.g. Keep character names and game tone natural.",
-  glossaryLabel: "Glossary / Terminology (one per line, e.g. HP -> Health)",
+  systemPromptLabel: "System Instructions (System Prompt · Tone, Persona & Style)",
+  systemPromptPlaceholder: "e.g. Use clear technical documentation style and keep code identifiers & API names untranslated.",
+  glossaryLabel: "Custom Terminology (optional, one per line, e.g. Prompt -> 提示词)",
+  glossaryPlaceholder: "e.g. Latency -> 延迟\nThroughput -> 吞吐量",
 
   overlayAiTranslate: "AI Translate",
   overlayOcr: "OCR",
@@ -503,11 +525,11 @@ const ja: Record<DictKey, string> = {
   tabGeneral: "一般",
   tabModels: "AI モデル & Key",
   tabShortcuts: "外観とショートカット",
-  tabPresets: "プリセット & 用語集",
+  tabPresets: "AI パーソナライズ",
   headerGeneral: "一般設定",
   headerModels: "AI プロバイダー & API Key 設定 (BYOK)",
   headerShortcuts: "テーマとグローバルショートカット",
-  headerPresets: "翻訳プリセットとゲーム用語集",
+  headerPresets: "AI パーソナライズ＆プロンプト設定",
   themeLight: "ライト",
   themeDark: "ダーク",
   themeAuto: "自動",
@@ -567,6 +589,8 @@ const ja: Record<DictKey, string> = {
   openDir: "フォルダを開く",
 
   targetLangTitle: "デフォルト翻訳先言語",
+  targetLangAuto: "自動（UI 言語に従う）",
+  targetLangAutoShort: "自動",
   defaultAssignTitle: "デフォルトモデル割り当て",
   defaultChatModel: "デフォルトチャット / 翻訳モデル",
   defaultImageModel: "デフォルト画像編集モデル（任意）",
@@ -613,14 +637,17 @@ const ja: Record<DictKey, string> = {
   scClickRecord: "クリックして設定",
   scClear: "ショートカットをクリア",
 
-  addPreset: "プリセット追加",
-  noPresetsEmpty: "カスタムプリセットがありません",
-  presetNamePlaceholder: "プリセット名（例：RPG ゲーム）",
+  presetsIntro: "AI の応答スタイル、役割、翻訳トーン、専門用語をカスタマイズできます。",
+  presetsQuickTemplates: "クイックテンプレート",
+  addPreset: "カスタムプリセットを追加",
+  noPresetsEmpty: "カスタムプリセットがありません（標準スタイルを使用）",
+  presetNamePlaceholder: "プリセット名（例：技術ドキュメント / 学術論文 / ビジネス）",
   defaultPreset: "標準",
   setDefault: "標準にする",
-  systemPromptLabel: "System Prompt（翻訳スタイル指示）",
-  systemPromptPlaceholder: "例：キャラクター名や口調を保って自然な日本語に翻訳してください。",
-  glossaryLabel: "用語集（1行1項目、例：HP -> 体力）",
+  systemPromptLabel: "システム指示（System Prompt・口調やスタイルを指定）",
+  systemPromptPlaceholder: "例：簡潔で正確な技術ドキュメント調で翻訳し、コードや API 名は原文のまま残してください。",
+  glossaryLabel: "専門用語对照（任意、1行1項目、例：Latency -> レイテンシ）",
+  glossaryPlaceholder: "例：Latency -> レイテンシ",
 
   overlayAiTranslate: "AI 翻訳",
   overlayOcr: "OCR",

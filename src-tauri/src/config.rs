@@ -276,7 +276,7 @@ impl Default for AppConfig {
             profiles: Vec::new(),
             active_preset_id: String::new(),
             presets: Vec::new(),
-            target_language: "简体中文".into(),
+            target_language: "auto".into(),
             theme: ThemeMode::System,
             shortcuts: ShortcutsConfig::default(),
             clipboard_policy: ClipboardPolicy::Manual,
@@ -284,6 +284,31 @@ impl Default for AppConfig {
             game_mode_no_activate: true,
             auto_read_clipboard_in_quick_translate: false,
             last_region: None,
+        }
+    }
+}
+
+pub fn resolve_target_language(target_lang: &str, ui_language: &str) -> String {
+    let trimmed = target_lang.trim();
+    if !trimmed.is_empty() && trimmed != "auto" {
+        return trimmed.to_string();
+    }
+    match ui_language.trim() {
+        "zh-CN" => "简体中文".into(),
+        "ja" => "日本語".into(),
+        "en" => "English".into(),
+        _ => {
+            let env_locale = std::env::var("LC_ALL")
+                .or_else(|_| std::env::var("LANG"))
+                .unwrap_or_default()
+                .to_lowercase();
+            if env_locale.starts_with("ja") {
+                "日本語".into()
+            } else if env_locale.starts_with("en") {
+                "English".into()
+            } else {
+                "简体中文".into()
+            }
         }
     }
 }

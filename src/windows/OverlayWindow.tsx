@@ -1022,51 +1022,9 @@ export const OverlayWindow: React.FC = () => {
         return;
       }
       if (e.key === "Escape") {
+        e.preventDefault();
         if (scrollMaskModeRef.current) {
           invoke("cancel_scroll_capture");
-          return;
-        }
-        // Industry-standard 2-stage Esc (Snipaste / PixPin / CleanShot X):
-        // - If a selection or window-pick mode is active: clear selection & restore crosshair + color magnifier
-        // - If no selection exists: exit screenshot mode completely
-        if (selRef.current || windowModeRef.current) {
-          e.preventDefault();
-          selRef.current = null;
-          windowModeRef.current = false;
-          hoveredWinLabelRef.current = "";
-          dragModeRef.current = "none";
-          resizeHandleRef.current = null;
-          resizeOriginRectRef.current = null;
-          annotationsRef.current = [];
-          redoStackRef.current = [];
-          currentAnnoRef.current = null;
-          activeToolRef.current = "select";
-          setActiveTool("select");
-          setAnnoCount(0);
-          setToolbarSelection(null);
-          if (rootRef.current) rootRef.current.style.cursor = "crosshair";
-          applySelectionToDom(null);
-          renderAnnotationsCanvas();
-          scheduleSyncBroadcast(false, true);
-
-          // Immediately restore crosshair + pixel magnifier at current cursor position
-          const pt = lastMouseGlobalRef.current;
-          const mon = monitorRef.current;
-          if (pt) {
-            const lx = pt.x - mon.log_x;
-            const ly = pt.y - mon.log_y;
-            if (lx >= 0 && lx < mon.log_w && ly >= 0 && ly < mon.log_h) {
-              if (crossHRef.current) {
-                crossHRef.current.style.display = "block";
-                crossHRef.current.style.transform = `translate3d(0, ${ly}px, 0)`;
-              }
-              if (crossVRef.current) {
-                crossVRef.current.style.display = "block";
-                crossVRef.current.style.transform = `translate3d(${lx}px, 0, 0)`;
-              }
-              updateMagnifierAt(lx, ly);
-            }
-          }
           return;
         }
         clearBeforeHide();

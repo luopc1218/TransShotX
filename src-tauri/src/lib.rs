@@ -1602,10 +1602,12 @@ async fn ai_translate_image_inplace(
         return Err("本地 OCR 未检测到文字，请尝试切换至「AI 修图」高级模式或「文字翻译」。".into());
     }
 
+    let resolved_target_lang =
+        config::resolve_target_language(&request.target_language, &cfg.ui_language);
     let translated_blocks = translate_ocr_blocks(
         &profile,
         preset.as_ref(),
-        &request.target_language,
+        &resolved_target_lang,
         &ocr_res.blocks,
     )
     .await?;
@@ -1628,9 +1630,11 @@ async fn ai_translate_image_inplace(
 fn start_ai_stream(
     app: AppHandle,
     state: State<AppState>,
-    request: AiStreamRequest,
+    mut request: AiStreamRequest,
 ) -> Result<(), String> {
     let cfg = state.config.lock().clone();
+    request.target_language =
+        config::resolve_target_language(&request.target_language, &cfg.ui_language);
     let chat_profiles: Vec<&AiProfile> = cfg
         .profiles
         .iter()

@@ -23,7 +23,7 @@ import {
 } from "../types";
 import { SimpleMarkdown } from "../components/SimpleMarkdown";
 import { CustomSelect } from "../components/CustomSelect";
-import { useI18n } from "../i18n";
+import { useI18n, resolveTargetLanguage } from "../i18n";
 import { detectOs, isCloseWindowShortcut } from "../utils/shortcuts";
 import { SmoothTextBuffer } from "../utils/smoothStream";
 
@@ -67,7 +67,7 @@ export const QuickTranslateWindow: React.FC = () => {
     invoke<AppConfig>("get_config").then((cfg) => {
       setConfig(cfg);
       syncChatProfile(cfg);
-      setTargetLang(cfg.target_language);
+      setTargetLang(resolveTargetLanguage(cfg.target_language, cfg.ui_language));
       if (cfg.auto_read_clipboard_in_quick_translate) {
         invoke<string>("read_text_from_clipboard")
           .then((txt) => {
@@ -82,6 +82,9 @@ export const QuickTranslateWindow: React.FC = () => {
     listen<AppConfig>("config-updated", (e) => {
       setConfig(e.payload);
       syncChatProfile(e.payload);
+      if (!e.payload.target_language || e.payload.target_language === "auto") {
+        setTargetLang(resolveTargetLanguage(e.payload.target_language, e.payload.ui_language));
+      }
     }).then((u) => {
       unlistenCfg = u;
     });

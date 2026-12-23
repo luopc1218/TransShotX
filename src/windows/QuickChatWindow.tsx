@@ -22,7 +22,7 @@ import {
 } from "../types";
 import { SimpleMarkdown } from "../components/SimpleMarkdown";
 import { CustomSelect } from "../components/CustomSelect";
-import { useI18n } from "../i18n";
+import { useI18n, resolveTargetLanguage } from "../i18n";
 import { detectOs, isCloseWindowShortcut } from "../utils/shortcuts";
 import { SmoothTextBuffer } from "../utils/smoothStream";
 
@@ -176,7 +176,10 @@ export const QuickChatWindow: React.FC = () => {
           preset_id: presetId || null,
           image_id: null,
           text: null,
-          target_language: config?.target_language || "简体中文",
+          target_language: resolveTargetLanguage(
+            config?.target_language,
+            config?.ui_language
+          ),
           mode: "chat",
           history,
         },

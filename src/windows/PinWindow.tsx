@@ -38,7 +38,7 @@ import {
 } from "../types";
 import { SimpleMarkdown } from "../components/SimpleMarkdown";
 import { CustomSelect } from "../components/CustomSelect";
-import { useI18n } from "../i18n";
+import { useI18n, resolveTargetLanguage } from "../i18n";
 import { SmoothTextBuffer } from "../utils/smoothStream";
 import {
   renderInplaceTranslatedImage,
@@ -74,9 +74,9 @@ interface EditHistoryItem {
 type StudioTab = "translate" | "pixel_edit";
 
 const QUICK_QA_PROMPTS = [
-  "解释专有名词 / 梗",
+  "解释专有名词 / 术语",
   "逐句语法与词汇拆解",
-  "给出游戏选项 / 攻略建议",
+  "总结核心要点与结论",
   "润色为更地道的表达",
 ];
 
@@ -416,7 +416,7 @@ export const PinWindow: React.FC<Props> = ({ imageId, autoTranslate }) => {
         setConfig(cfg);
         syncProfilesFromConfig(cfg);
         setPresetId(cfg.active_preset_id);
-        setTargetLang(cfg.target_language);
+        setTargetLang(resolveTargetLanguage(cfg.target_language, cfg.ui_language));
       })
       .catch((err) => console.error(err));
   }, [imageId, autoTranslate, syncProfilesFromConfig]);
@@ -436,6 +436,11 @@ export const PinWindow: React.FC<Props> = ({ imageId, autoTranslate }) => {
       listen<AppConfig>("config-updated", (event) => {
         setConfig(event.payload);
         syncProfilesFromConfig(event.payload);
+        if (!event.payload.target_language || event.payload.target_language === "auto") {
+          setTargetLang(
+            resolveTargetLanguage(event.payload.target_language, event.payload.ui_language)
+          );
+        }
       })
     );
 
@@ -899,10 +904,10 @@ export const PinWindow: React.FC<Props> = ({ imageId, autoTranslate }) => {
                         className="w-[150px]"
                         value={presetId}
                         options={[
-                          { value: "", label: "默认通用" },
+                          { value: "", label: t("defaultGeneral") },
                           ...config.presets.map((p) => ({
                             value: p.id,
-                            label: p.name || "未命名场景",
+                            label: p.name || t("unnamedPreset"),
                           })),
                         ]}
                         onChange={setPresetId}

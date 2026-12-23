@@ -200,6 +200,8 @@ export interface StreamErrorEvent {
   error: string;
 }
 
+export const AUTO_TARGET_LANGUAGE = "auto";
+
 export const TARGET_LANGUAGES = [
   "简体中文",
   "繁體中文",

@@ -6,7 +6,6 @@ import {
   Languages,
   KeyRound,
   Keyboard,
-  BookOpen,
   SlidersHorizontal,
   Plus,
   Trash2,
@@ -40,6 +39,7 @@ import {
   ScanText,
 } from "lucide-react";
 import {
+  AUTO_TARGET_LANGUAGE,
   TARGET_LANGUAGES,
   hasChatCapability,
   hasImageCapability,
@@ -53,7 +53,7 @@ import {
   type ThemeMode,
   type UiLanguage,
 } from "../types";
-import { useI18n, UI_LANGUAGE_OPTIONS } from "../i18n";
+import { useI18n, UI_LANGUAGE_OPTIONS, resolveTargetLanguage } from "../i18n";
 import { applyDomTheme } from "../hooks/useTheme";
 import {
   detectOs,
@@ -367,17 +367,30 @@ export const SettingsWindow: React.FC = () => {
     persistConfig({ ...config, profiles, active_profile_id, active_image_profile_id });
   };
 
-  const addCustomPreset = () => {
+  const addCustomPreset = (template?: {
+    name: string;
+    system_prompt: string;
+    glossary_terms?: string;
+  }) => {
     if (!config) return;
-    const id = `preset-${Date.now()}`;
+    const id = `preset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const nextPreset = {
       id,
-      name: "",
-      system_prompt: "",
-      glossary_terms: "",
+      name: template?.name ?? "",
+      system_prompt: template?.system_prompt ?? "",
+      glossary_terms: template?.glossary_terms ?? "",
     };
     const active_preset_id = config.active_preset_id || id;
-    setConfig({ ...config, active_preset_id, presets: [...config.presets, nextPreset] });
+    const nextCfg = {
+      ...config,
+      active_preset_id,
+      presets: [nextPreset, ...config.presets],
+    };
+    if (template) {
+      persistConfig(nextCfg);
+    } else {
+      setConfig(nextCfg);
+    }
   };
 
   const deletePreset = (id: string) => {
@@ -461,7 +474,7 @@ export const SettingsWindow: React.FC = () => {
             { key: "general" as TabKey, label: t("tabGeneral"), icon: SlidersHorizontal, show: true },
             { key: "models" as TabKey, label: t("tabModels"), icon: KeyRound, show: aiEnabled },
             { key: "shortcuts" as TabKey, label: t("tabShortcuts"), icon: Keyboard, show: true },
-            { key: "presets" as TabKey, label: t("tabPresets"), icon: BookOpen, show: aiEnabled },
+            { key: "presets" as TabKey, label: t("tabPresets"), icon: Sparkles, show: aiEnabled },
           ]
             .filter((item) => item.show)
             .map((item) => {
@@ -1298,10 +1311,24 @@ export const SettingsWindow: React.FC = () => {
                     </span>
                   </div>
                   <span className="px-2.5 py-0.5 rounded-full bg-blue-50 dark:bg-cyan-500/15 text-blue-600 dark:text-cyan-300 text-xs font-medium">
-                    {config.target_language}
+                    {!config.target_language || config.target_language === AUTO_TARGET_LANGUAGE
+                      ? `${t("targetLangAutoShort")} · ${resolveTargetLanguage(AUTO_TARGET_LANGUAGE, config.ui_language)}`
+                      : config.target_language}
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-2">
+                  <button
+                    onClick={() =>
+                      persistConfig({ ...config, target_language: AUTO_TARGET_LANGUAGE })
+                    }
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-medium border transition cursor-pointer ${
+                      !config.target_language || config.target_language === AUTO_TARGET_LANGUAGE
+                        ? "bg-gradient-to-r from-blue-600 to-cyan-500 border-transparent text-white shadow-sm shadow-cyan-500/20"
+                        : "bg-slate-50 dark:bg-slate-950/70 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-blue-300 dark:hover:border-cyan-500/40"
+                    }`}
+                  >
+                    {t("targetLangAuto")}
+                  </button>
                   {TARGET_LANGUAGES.map((lang) => {
                     const active = config.target_language === lang;
                     return (
@@ -2047,24 +2074,72 @@ export const SettingsWindow: React.FC = () => {
             </div>
           )}
 
-          {/* TAB 4: PRESETS & GLOSSARY */}
+          {/* TAB 4: AI PERSONALIZATION & PROMPT PRESETS */}
           {tab === "presets" && (
-            <div className="space-y-3.5 max-w-3xl">
-              <div className="flex items-center justify-end">
-                <button
-                  onClick={addCustomPreset}
-                  className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-200/80 dark:bg-slate-800 hover:bg-slate-300/80 dark:hover:bg-slate-700 text-xs text-slate-800 dark:text-slate-200 cursor-pointer shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  新增场景
-                </button>
+            <div className="space-y-4 max-w-3xl">
+              <div className="rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-4 space-y-3 shadow-xs">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      {t("presetsQuickTemplates")}
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {t("presetsIntro")}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => addCustomPreset()}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 dark:bg-cyan-500/15 hover:bg-blue-100 dark:hover:bg-cyan-500/25 border border-blue-200 dark:border-cyan-500/30 text-xs font-medium text-blue-700 dark:text-cyan-300 cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {t("addPreset")}
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    {
+                      name: "技术文档与开发",
+                      system_prompt:
+                        "请采用清晰、准确的现代技术文档风格进行翻译或回答；保留代码标识符、函数名、命令行参数与行业标准缩写不翻译。",
+                      glossary_terms: "Latency -> 延迟\nThroughput -> 吞吐量\nMiddleware -> 中间件",
+                    },
+                    {
+                      name: "学术论文精译",
+                      system_prompt:
+                        "请使用严谨、客观的学术书面语风格，准确还原逻辑衔接与专业术语，保留公式符号与文献引用格式。",
+                      glossary_terms: "",
+                    },
+                    {
+                      name: "商务与地道润色",
+                      system_prompt:
+                        "请译为自然地道、礼貌得体的现代商务表达，避免生硬直译，突出核心重点。",
+                      glossary_terms: "",
+                    },
+                    {
+                      name: "极简直译",
+                      system_prompt:
+                        "请直接输出最简洁精准的译文，不添加任何额外解释、寒暄或冗余修饰。",
+                      glossary_terms: "",
+                    },
+                  ].map((tpl) => (
+                    <button
+                      key={tpl.name}
+                      type="button"
+                      onClick={() => addCustomPreset(tpl)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-950/70 hover:bg-blue-50 dark:hover:bg-cyan-500/15 border border-slate-200 dark:border-slate-800 hover:border-blue-300 dark:hover:border-cyan-500/40 text-[11px] text-slate-700 dark:text-slate-300 transition cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3 text-blue-500 dark:text-cyan-400" />
+                      {tpl.name}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               {config.presets.length === 0 && (
                 <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700/80 bg-white/70 dark:bg-slate-900/40 p-8 text-center space-y-2">
-                  <BookOpen className="w-7 h-7 text-slate-400 dark:text-slate-500 mx-auto" />
-                  <div className="text-sm font-medium text-slate-800 dark:text-slate-200">
-                    暂无自定义场景
+                  <Sparkles className="w-7 h-7 text-slate-400 dark:text-slate-500 mx-auto" />
+                  <div className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                    {t("noPresetsEmpty")}
                   </div>
                 </div>
               )}
@@ -2090,20 +2165,22 @@ export const SettingsWindow: React.FC = () => {
                           );
                           setConfig({ ...config, presets });
                         }}
-                        placeholder="场景名称（如：某款 RPG 游戏）"
+                        placeholder={t("presetNamePlaceholder")}
                         className="bg-transparent font-semibold text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 outline-none border-b border-transparent focus:border-blue-500 dark:focus:border-cyan-500 pb-0.5 flex-1"
                       />
                       <div className="flex items-center gap-1.5">
                         {isActive ? (
                           <span className="px-2 py-0.5 rounded-full bg-blue-50 dark:bg-cyan-500/20 text-blue-600 dark:text-cyan-300 text-[10px]">
-                            默认场景
+                            {t("defaultPreset")}
                           </span>
                         ) : (
                           <button
-                            onClick={() => setConfig({ ...config, active_preset_id: preset.id })}
+                            onClick={() =>
+                              persistConfig({ ...config, active_preset_id: preset.id })
+                            }
                             className="px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
                           >
-                            设为默认
+                            {t("setDefault")}
                           </button>
                         )}
                         <button
@@ -2117,7 +2194,7 @@ export const SettingsWindow: React.FC = () => {
 
                     <div>
                       <label className="block text-slate-500 dark:text-slate-400 mb-1">
-                        System Prompt（翻译风格指令）
+                        {t("systemPromptLabel")}
                       </label>
                       <textarea
                         rows={2}
@@ -2128,14 +2205,14 @@ export const SettingsWindow: React.FC = () => {
                           );
                           setConfig({ ...config, presets });
                         }}
-                        placeholder="例如：请保留游戏角色名与台词口吻，翻译为自然流畅的中文。"
+                        placeholder={t("systemPromptPlaceholder")}
                         className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-2 text-slate-800 dark:text-slate-200 placeholder-slate-400 dark:placeholder-slate-600 outline-none focus:border-blue-500 dark:focus:border-cyan-500"
                       />
                     </div>
 
                     <div>
                       <label className="block text-slate-500 dark:text-slate-400 mb-1">
-                        游戏术语表 / 专有名词对照（每行一条，如 `HP -&gt; 生命值`）
+                        {t("glossaryLabel")}
                       </label>
                       <textarea
                         rows={2}
@@ -2146,7 +2223,7 @@ export const SettingsWindow: React.FC = () => {
                           );
                           setConfig({ ...config, presets });
                         }}
-                        placeholder="例：Malenia -> 玛莲妮亚"
+                        placeholder={t("glossaryPlaceholder")}
                         className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-2 font-mono text-slate-800 dark:text-slate-200 placeholder-slate-400 dark:placeholder-slate-600 outline-none focus:border-blue-500 dark:focus:border-cyan-500"
                       />
                     </div>
