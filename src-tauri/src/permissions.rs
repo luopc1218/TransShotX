@@ -41,6 +41,16 @@ mod macos {
             .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
             .spawn();
     }
+
+    /// Clear stale macOS TCC ScreenCapture entry (common after updating/reinstalling ad-hoc signed builds)
+    /// and immediately open System Settings so the user can re-grant once cleanly.
+    pub fn reset_screen_recording() {
+        let _ = Command::new("tccutil")
+            .args(["reset", "ScreenCapture", "com.transshotx.app"])
+            .status();
+        let _ = unsafe { CGRequestScreenCaptureAccess() };
+        open_screen_recording_settings();
+    }
 }
 
 pub fn check_permissions() -> PermissionStatus {
@@ -75,6 +85,9 @@ pub fn request_permission(kind: &str) -> PermissionStatus {
             }
             "screen_recording_settings" => {
                 macos::open_screen_recording_settings();
+            }
+            "reset_screen_recording" => {
+                macos::reset_screen_recording();
             }
             _ => {}
         }

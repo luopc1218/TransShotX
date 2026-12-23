@@ -14,6 +14,7 @@ import {
   CheckCircle2,
   ExternalLink,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   ChevronRight,
   ChevronLeft,
@@ -610,6 +611,19 @@ export const OnboardingWizard: React.FC<Props> = ({
                     </button>
                     <button
                       type="button"
+                      onClick={async () => {
+                        await persistDraft();
+                        await invoke("set_autostart_enabled", { enabled: autostart }).catch(() => {});
+                        onRequestPerm("reset_screen_recording");
+                      }}
+                      title={t("permResetBtn")}
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-200/80 dark:bg-slate-800 hover:bg-slate-300/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      {t("permResetBtn")}
+                    </button>
+                    <button
+                      type="button"
                       onClick={onRefreshPerm}
                       disabled={checkingPerm}
                       title={t("obPermRecheckBtn")}
@@ -620,6 +634,12 @@ export const OnboardingWizard: React.FC<Props> = ({
                   </div>
                 )}
               </div>
+
+              {!permStatus.all_granted && os === "macos" && (
+                <div className="rounded-xl px-3.5 py-2.5 bg-amber-50/80 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/25 text-xs text-amber-800 dark:text-amber-200/90 leading-relaxed">
+                  {t("permStaleHint")}
+                </div>
+              )}
 
               {/* Interactive Region Capture Shortcut Recorder */}
               <div className="rounded-2xl bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800/80 p-3.5 flex items-center justify-between gap-4">

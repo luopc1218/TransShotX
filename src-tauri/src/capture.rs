@@ -6,6 +6,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::sync::Arc;
 use uuid::Uuid;
 use xcap::Monitor;
 #[cfg(not(target_os = "macos"))]
@@ -13,8 +14,13 @@ use xcap::Window as XcapWindow;
 
 #[derive(Debug, Clone)]
 pub struct CapturedMonitor {
-    pub rgba: RgbaImage,
-    /// Logical coordinates in unified global desktop space
+    /// Arc-wrapped so storing/reading across capture, crop, magnifier, and frozen-frame
+    /// performs zero multi-megabyte pixel copies.
+    pub rgba: Arc<RgbaImage>,
+    /// Coordinates in unified global desktop space:
+    /// - macOS: global logical points (`coord_scale = 1.0`)
+    /// - Windows/Linux: global physical pixels (`coord_scale = scale_factor`)
+    ///   so mixed-DPI multi-monitor desktops remain 100% continuous with zero gaps or overlaps.
     pub log_x: f64,
     pub log_y: f64,
     pub log_w: f64,
@@ -24,6 +30,19 @@ pub struct CapturedMonitor {
     pub phys_w: u32,
     pub phys_h: u32,
     pub scale_factor: f64,
+    /// Global coordinate units per CSS logical pixel (`1.0` on macOS, `scale_factor` on Windows/Linux)
+    pub coord_scale: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MonitorBoundsSummary {
+    pub index: usize,
+    pub log_x: f64,
+    pub log_y: f64,
+    pub log_w: f64,
+    pub log_h: f64,
+    pub scale_factor: f64,
+    pub coord_scale: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,9 +64,12 @@ pub struct OverlayMonitorInfo {
     pub log_w: f64,
     pub log_h: f64,
     pub scale_factor: f64,
+    pub coord_scale: f64,
+    pub freeze_screen: bool,
     pub initial_cursor: Option<(f64, f64)>,
     pub initial_selection: Option<GlobalRect>,
     pub windows: Vec<WindowRectInfo>,
+    pub all_monitors: Vec<MonitorBoundsSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -190,15 +212,21 @@ pub fn encode_fast_png(rgba: &RgbaImage) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-/// Fast JPEG encoding for AI vision upload
-pub fn encode_jpeg_base64(rgba: &RgbaImage, quality: u8) -> Result<String, String> {
+/// Fast JPEG encoding returning raw bytes (used for frozen-frame overlay transfer)
+pub fn encode_jpeg_bytes(rgba: &RgbaImage, quality: u8) -> Result<Vec<u8>, String> {
     let rgb = DynamicImage::ImageRgba8(rgba.clone()).to_rgb8();
     let mut buf = Cursor::new(Vec::with_capacity((rgba.width() * rgba.height() / 4) as usize));
     let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
     encoder
         .encode_image(&rgb)
         .map_err(|e| format!("JPEG encode failed: {e}"))?;
-    Ok(BASE64.encode(buf.into_inner()))
+    Ok(buf.into_inner())
+}
+
+/// Fast JPEG encoding for AI vision upload
+pub fn encode_jpeg_base64(rgba: &RgbaImage, quality: u8) -> Result<String, String> {
+    let bytes = encode_jpeg_bytes(rgba, quality)?;
+    Ok(BASE64.encode(bytes))
 }
 
 fn capture_single_monitor(m: Monitor) -> Result<CapturedMonitor, String> {
@@ -211,34 +239,42 @@ fn capture_single_monitor(m: Monitor) -> Result<CapturedMonitor, String> {
     let raw_x = m.x().unwrap_or(0);
     let raw_y = m.y().unwrap_or(0);
 
-    // On macOS, xcap x()/y() are already global logical points;
-    // on Windows/Linux, x()/y() are physical pixels.
+    // On macOS, xcap x()/y() are unified global logical points (continuous across mixed DPI).
+    // On Windows/Linux, xcap x()/y()/width()/height() are unified global physical pixels;
+    // keeping global coordinates in physical space avoids mixed-DPI gaps/overlaps.
     #[cfg(target_os = "macos")]
-    let (log_x, log_y, phys_x, phys_y) = (
+    let (log_x, log_y, log_w, log_h, phys_x, phys_y, coord_scale) = (
         raw_x as f64,
         raw_y as f64,
+        (phys_w as f64) / sf,
+        (phys_h as f64) / sf,
         (raw_x as f64 * sf).round() as i32,
         (raw_y as f64 * sf).round() as i32,
+        1.0_f64,
     );
     #[cfg(not(target_os = "macos"))]
-    let (log_x, log_y, phys_x, phys_y) = (
-        raw_x as f64 / sf,
-        raw_y as f64 / sf,
+    let (log_x, log_y, log_w, log_h, phys_x, phys_y, coord_scale) = (
+        raw_x as f64,
+        raw_y as f64,
+        phys_w as f64,
+        phys_h as f64,
         raw_x,
         raw_y,
+        sf,
     );
 
     Ok(CapturedMonitor {
-        rgba: captured,
+        rgba: Arc::new(captured),
         log_x,
         log_y,
-        log_w: (phys_w as f64) / sf,
-        log_h: (phys_h as f64) / sf,
+        log_w,
+        log_h,
         phys_x,
         phys_y,
         phys_w,
         phys_h,
         scale_factor: sf,
+        coord_scale,
     })
 }
 
@@ -300,20 +336,13 @@ impl CaptureStore {
         let target_monitors: Vec<Monitor> = monitors
             .into_iter()
             .filter(|m| {
-                let sf = (m.scale_factor().unwrap_or(1.0) as f64).max(1.0);
                 let raw_x = m.x().unwrap_or(0) as f64;
                 let raw_y = m.y().unwrap_or(0) as f64;
                 let raw_w = m.width().unwrap_or(0) as f64;
                 let raw_h = m.height().unwrap_or(0) as f64;
-                #[cfg(target_os = "macos")]
-                let (lx, ly, lw, lh) = {
-                    let _ = sf;
-                    (raw_x, raw_y, raw_w, raw_h)
-                };
-                #[cfg(not(target_os = "macos"))]
-                let (lx, ly, lw, lh) = (raw_x / sf, raw_y / sf, raw_w / sf, raw_h / sf);
-
-                gx < lx + lw && gx2 > lx && gy < ly + lh && gy2 > ly
+                // Both macOS (logical points) and Windows/Linux (physical pixels)
+                // match the unified global coordinate system directly.
+                gx < raw_x + raw_w && gx2 > raw_x && gy < raw_y + raw_h && gy2 > raw_y
             })
             .collect();
 
@@ -421,23 +450,24 @@ impl CaptureStore {
 
         if intersecting.len() == 1 {
             let m = intersecting[0];
-            let sx = ((gx - m.log_x).max(0.0) * m.scale_factor).round() as u32;
-            let sy = ((gy - m.log_y).max(0.0) * m.scale_factor).round() as u32;
-            let sw = (gw.max(1.0) * m.scale_factor).round() as u32;
-            let sh = (gh.max(1.0) * m.scale_factor).round() as u32;
+            let px_per_unit = m.scale_factor / m.coord_scale.max(1.0);
+            let sx = ((gx - m.log_x).max(0.0) * px_per_unit).round() as u32;
+            let sy = ((gy - m.log_y).max(0.0) * px_per_unit).round() as u32;
+            let sw = (gw.max(1.0) * px_per_unit).round() as u32;
+            let sh = (gh.max(1.0) * px_per_unit).round() as u32;
 
             let safe_x = sx.min(m.phys_w.saturating_sub(1));
             let safe_y = sy.min(m.phys_h.saturating_sub(1));
             let safe_w = sw.max(1).min(m.phys_w.saturating_sub(safe_x));
             let safe_h = sh.max(1).min(m.phys_h.saturating_sub(safe_y));
-            Ok(image::imageops::crop_imm(&m.rgba, safe_x, safe_y, safe_w, safe_h).to_image())
+            Ok(image::imageops::crop_imm(m.rgba.as_ref(), safe_x, safe_y, safe_w, safe_h).to_image())
         } else {
-            let out_sf = intersecting
+            let out_ppu = intersecting
                 .iter()
-                .map(|m| m.scale_factor)
+                .map(|m| m.scale_factor / m.coord_scale.max(1.0))
                 .fold(1.0_f64, f64::max);
-            let out_w = (gw.max(1.0) * out_sf).round().max(1.0) as u32;
-            let out_h = (gh.max(1.0) * out_sf).round().max(1.0) as u32;
+            let out_w = (gw.max(1.0) * out_ppu).round().max(1.0) as u32;
+            let out_h = (gh.max(1.0) * out_ppu).round().max(1.0) as u32;
             let mut canvas = RgbaImage::new(out_w, out_h);
 
             for m in intersecting {
@@ -449,22 +479,23 @@ impl CaptureStore {
                     continue;
                 }
 
-                let src_x = ((ix1 - m.log_x) * m.scale_factor).round() as u32;
-                let src_y = ((iy1 - m.log_y) * m.scale_factor).round() as u32;
-                let src_w = ((ix2 - ix1) * m.scale_factor).round().max(1.0) as u32;
-                let src_h = ((iy2 - iy1) * m.scale_factor).round().max(1.0) as u32;
+                let px_per_unit = m.scale_factor / m.coord_scale.max(1.0);
+                let src_x = ((ix1 - m.log_x) * px_per_unit).round() as u32;
+                let src_y = ((iy1 - m.log_y) * px_per_unit).round() as u32;
+                let src_w = ((ix2 - ix1) * px_per_unit).round().max(1.0) as u32;
+                let src_h = ((iy2 - iy1) * px_per_unit).round().max(1.0) as u32;
 
                 let safe_sx = src_x.min(m.phys_w.saturating_sub(1));
                 let safe_sy = src_y.min(m.phys_h.saturating_sub(1));
                 let safe_sw = src_w.min(m.phys_w.saturating_sub(safe_sx)).max(1);
                 let safe_sh = src_h.min(m.phys_h.saturating_sub(safe_sy)).max(1);
 
-                let slice = image::imageops::crop_imm(&m.rgba, safe_sx, safe_sy, safe_sw, safe_sh).to_image();
+                let slice = image::imageops::crop_imm(m.rgba.as_ref(), safe_sx, safe_sy, safe_sw, safe_sh).to_image();
 
-                let dst_x = ((ix1 - gx) * out_sf).round() as i64;
-                let dst_y = ((iy1 - gy) * out_sf).round() as i64;
-                let dst_w = ((ix2 - ix1) * out_sf).round().max(1.0) as u32;
-                let dst_h = ((iy2 - iy1) * out_sf).round().max(1.0) as u32;
+                let dst_x = ((ix1 - gx) * out_ppu).round() as i64;
+                let dst_y = ((iy1 - gy) * out_ppu).round() as i64;
+                let dst_w = ((ix2 - ix1) * out_ppu).round().max(1.0) as u32;
+                let dst_h = ((iy2 - iy1) * out_ppu).round().max(1.0) as u32;
 
                 let fitted = if slice.width() != dst_w || slice.height() != dst_h {
                     image::imageops::resize(&slice, dst_w, dst_h, image::imageops::FilterType::Triangle)
@@ -590,26 +621,14 @@ impl CaptureStore {
                     continue;
                 }
 
-                // Convert physical window bounds to logical desktop coordinates using the containing monitor's DPI
-                let cx = raw_x + raw_w / 2.0;
-                let cy = raw_y + raw_h / 2.0;
-                let sf = monitors
-                    .iter()
-                    .find(|m| {
-                        cx >= m.phys_x as f64
-                            && cx < (m.phys_x as f64 + m.phys_w as f64)
-                            && cy >= m.phys_y as f64
-                            && cy < (m.phys_y as f64 + m.phys_h as f64)
-                    })
-                    .map(|m| m.scale_factor)
-                    .unwrap_or(1.0);
-                let (lx, ly, lw, lh) = (raw_x / sf, raw_y / sf, raw_w / sf, raw_h / sf);
-
+                // On Windows/Linux, unified global desktop space is physical pixels directly
+                // (continuous across mixed-DPI monitors without gaps or overlaps).
+                let _ = monitors;
                 out.push(WindowRectInfo {
-                    x: lx,
-                    y: ly,
-                    w: lw,
-                    h: lh,
+                    x: raw_x,
+                    y: raw_y,
+                    w: raw_w,
+                    h: raw_h,
                     title,
                     app_name,
                 });

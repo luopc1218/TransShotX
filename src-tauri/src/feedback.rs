@@ -93,7 +93,7 @@ pub fn prewarm_toast_window(app: &AppHandle) {
     }
 }
 
-/// Show a non-focusing, click-through HUD toast near bottom-center of the primary monitor
+/// Show a non-focusing, click-through HUD toast near bottom-center of the active cursor monitor
 pub fn show_toast(app: &AppHandle, message: &str) {
     let seq = TOAST_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
 
@@ -103,14 +103,24 @@ pub fn show_toast(app: &AppHandle, message: &str) {
 
     if let Some(win) = app.get_webview_window("toast") {
         let _ = win.set_ignore_cursor_events(true);
-        // Position bottom-center above Dock/Taskbar
-        if let Ok(Some(mon)) = app.primary_monitor() {
+        // Position bottom-center above Dock/Taskbar on the active monitor
+        if let Some(mon) = crate::window::resolve_active_monitor(app, None) {
             let sf = mon.scale_factor().max(1.0);
-            let sw = (mon.size().width as f64) / sf;
-            let sh = (mon.size().height as f64) / sf;
-            let px = (mon.position().x as f64) / sf + (sw - 260.0) / 2.0;
-            let py = (mon.position().y as f64) / sf + sh - 130.0;
-            let _ = win.set_position(tauri::LogicalPosition::new(px, py));
+            #[cfg(target_os = "macos")]
+            {
+                let sw = (mon.size().width as f64) / sf;
+                let sh = (mon.size().height as f64) / sf;
+                let px = (mon.position().x as f64) / sf + (sw - 260.0) / 2.0;
+                let py = (mon.position().y as f64) / sf + sh - 130.0;
+                let _ = win.set_position(tauri::LogicalPosition::new(px, py));
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let tw = (260.0 * sf).round();
+                let px = (mon.position().x as f64 + (mon.size().width as f64 - tw) / 2.0).round() as i32;
+                let py = (mon.position().y as f64 + mon.size().height as f64 - 130.0 * sf).round() as i32;
+                let _ = win.set_position(tauri::PhysicalPosition::new(px, py));
+            }
         }
 
         let _ = app.emit_to(

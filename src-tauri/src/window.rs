@@ -1,4 +1,6 @@
-use crate::capture::{CapturedMonitor, GlobalRect, OverlayMonitorInfo, WindowRectInfo};
+use crate::capture::{
+    CapturedMonitor, GlobalRect, MonitorBoundsSummary, OverlayMonitorInfo, WindowRectInfo,
+};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -65,6 +67,119 @@ pub fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) {
 
 pub fn current_overlay_session_id() -> u64 {
     OVERLAY_SESSION_ID.load(Ordering::SeqCst)
+}
+
+#[cfg(target_os = "macos")]
+pub fn current_cursor_global_point(_app: &AppHandle) -> Option<(f64, f64)> {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventCreate(source: *const c_void) -> *const c_void;
+        fn CGEventGetLocation(event: *const c_void) -> CGPoint;
+        fn CFRelease(cf: *const c_void);
+    }
+
+    unsafe {
+        let ev = CGEventCreate(std::ptr::null());
+        if ev.is_null() {
+            return None;
+        }
+        let pt = CGEventGetLocation(ev);
+        CFRelease(ev);
+        Some((pt.x, pt.y))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn current_cursor_global_point(app: &AppHandle) -> Option<(f64, f64)> {
+    app.cursor_position().ok().map(|c| (c.x, c.y))
+}
+
+/// Resolve the target monitor containing `anchor_global` (in unified global space),
+/// or the current OS cursor, falling back to the primary monitor.
+pub fn resolve_active_monitor(
+    app: &AppHandle,
+    anchor_global: Option<(f64, f64)>,
+) -> Option<tauri::Monitor> {
+    let pt = anchor_global.or_else(|| current_cursor_global_point(app));
+    if let (Some((gx, gy)), Ok(mons)) = (pt, app.available_monitors()) {
+        if let Some(found) = mons.into_iter().find(|m| {
+            #[cfg(target_os = "macos")]
+            let (mx, my, mw, mh) = {
+                let sf = m.scale_factor().max(1.0);
+                (
+                    m.position().x as f64 / sf,
+                    m.position().y as f64 / sf,
+                    m.size().width as f64 / sf,
+                    m.size().height as f64 / sf,
+                )
+            };
+            #[cfg(not(target_os = "macos"))]
+            let (mx, my, mw, mh) = (
+                m.position().x as f64,
+                m.position().y as f64,
+                m.size().width as f64,
+                m.size().height as f64,
+            );
+            gx >= mx && gx < mx + mw && gy >= my && gy < my + mh
+        }) {
+            return Some(found);
+        }
+    }
+    app.primary_monitor().ok().flatten()
+}
+
+/// Center a standard window on the active monitor (or the monitor containing `anchor_global`).
+pub fn center_window_on_active_monitor(
+    app: &AppHandle,
+    win: &tauri::WebviewWindow,
+    logical_w: f64,
+    logical_h: f64,
+    anchor_global: Option<(f64, f64)>,
+) {
+    let Some(mon) = resolve_active_monitor(app, anchor_global) else {
+        let _ = win.center();
+        return;
+    };
+    let sf = mon.scale_factor().max(1.0);
+    #[cfg(target_os = "macos")]
+    {
+        let mx = mon.position().x as f64 / sf;
+        let my = mon.position().y as f64 / sf;
+        let mw = mon.size().width as f64 / sf;
+        let mh = mon.size().height as f64 / sf;
+        let (ww, wh) = win
+            .outer_size()
+            .ok()
+            .map(|s| (s.width as f64 / sf, s.height as f64 / sf))
+            .unwrap_or((logical_w, logical_h));
+        let px = mx + ((mw - ww) / 2.0).max(0.0);
+        let py = my + ((mh - wh) / 2.0).max(0.0);
+        let _ = win.set_position(LogicalPosition::new(px, py));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mx = mon.position().x as f64;
+        let my = mon.position().y as f64;
+        let mw = mon.size().width as f64;
+        let mh = mon.size().height as f64;
+        let (ww, wh) = win
+            .outer_size()
+            .ok()
+            .map(|s| (s.width as f64, s.height as f64))
+            .unwrap_or((logical_w * sf, logical_h * sf));
+        let px = (mx + ((mw - ww) / 2.0).max(0.0)).round() as i32;
+        let py = (my + ((mh - wh) / 2.0).max(0.0)).round() as i32;
+        let _ = win.set_position(PhysicalPosition::new(px, py));
+    }
 }
 
 /// Industry-standard macOS overlay window elevation (CleanShot X / Shottr / Snipaste):
@@ -201,7 +316,8 @@ pub fn activate_macos_overlay_window(win: &tauri::WebviewWindow) {
 /// Pre-warm one hidden overlay window per available monitor at startup so cross-screen capture opens in <30ms
 pub fn prewarm_overlay_windows(app: &AppHandle) {
     let monitors = app.available_monitors().unwrap_or_default();
-    let count = monitors.len().max(1);
+    let count = monitors.len();
+    let mut bounds_cache = OVERLAY_BOUNDS_CACHE.lock();
     for (idx, m) in monitors.into_iter().enumerate() {
         let label = format!("overlay-{idx}");
         if app.get_webview_window(&label).is_some() {
@@ -210,7 +326,11 @@ pub fn prewarm_overlay_windows(app: &AppHandle) {
         let sf = m.scale_factor().max(1.0);
         let s = m.size();
         let p = m.position();
-        let _ = WebviewWindowBuilder::new(
+        let log_w = (s.width as f64) / sf;
+        let log_h = (s.height as f64) / sf;
+        let log_x = (p.x as f64) / sf;
+        let log_y = (p.y as f64) / sf;
+        if let Ok(win) = WebviewWindowBuilder::new(
             app,
             &label,
             WebviewUrl::App(format!("/?window=overlay&idx={idx}").into()),
@@ -223,9 +343,30 @@ pub fn prewarm_overlay_windows(app: &AppHandle) {
         .resizable(false)
         .shadow(false)
         .visible(false)
-        .inner_size((s.width as f64) / sf, (s.height as f64) / sf)
-        .position((p.x as f64) / sf, (p.y as f64) / sf)
-        .build();
+        .inner_size(log_w, log_h)
+        .position(log_x, log_y)
+        .build()
+        {
+            #[cfg(target_os = "macos")]
+            {
+                configure_macos_overlay_window(&win, false);
+                bounds_cache.insert(
+                    label,
+                    (
+                        log_x.round() as i32,
+                        log_y.round() as i32,
+                        log_w.round() as u32,
+                        log_h.round() as u32,
+                    ),
+                );
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = win.set_position(PhysicalPosition::new(p.x, p.y));
+                let _ = win.set_size(PhysicalSize::new(s.width, s.height));
+                bounds_cache.insert(label, (p.x, p.y, s.width, s.height));
+            }
+        }
     }
     if count == 0 && app.get_webview_window("overlay-0").is_none() {
         let _ = WebviewWindowBuilder::new(
@@ -253,9 +394,24 @@ pub fn show_all_overlay_windows(
     active_idx: usize,
     cursor_global: Option<(f64, f64)>,
     initial_selection: Option<GlobalRect>,
+    freeze_screen: bool,
 ) -> Result<u64, String> {
     let session_id = OVERLAY_SESSION_ID.fetch_add(1, Ordering::SeqCst) + 1;
     let clamped_active = active_idx.min(monitors.len().saturating_sub(1));
+
+    let all_monitors: Vec<MonitorBoundsSummary> = monitors
+        .iter()
+        .enumerate()
+        .map(|(i, m)| MonitorBoundsSummary {
+            index: i,
+            log_x: m.log_x,
+            log_y: m.log_y,
+            log_w: m.log_w,
+            log_h: m.log_h,
+            scale_factor: m.scale_factor,
+            coord_scale: m.coord_scale,
+        })
+        .collect();
 
     // Show non-active monitors first and the active monitor under the cursor LAST
     // so the active overlay always ends up as the OS key window (Space/Esc/C work on first press!).
@@ -271,13 +427,34 @@ pub fn show_all_overlay_windows(
 
     let mut bounds_cache = OVERLAY_BOUNDS_CACHE.lock();
 
+    // Clean up any stale overlay windows from disconnected monitors (hot-plug cleanup)
+    let stale_labels: Vec<String> = app
+        .webview_windows()
+        .keys()
+        .filter_map(|label| {
+            let idx = label.strip_prefix("overlay-")?.parse::<usize>().ok()?;
+            if idx >= monitors.len() {
+                Some(label.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    for stale in stale_labels {
+        bounds_cache.remove(&stale);
+        if let Some(w) = app.get_webview_window(&stale) {
+            let _ = w.destroy();
+        }
+    }
+
     for idx in order {
         let m = &monitors[idx];
         let label = format!("overlay-{idx}");
+        let cs = m.coord_scale.max(1.0);
         let local_cursor = cursor_global.and_then(|(cx, cy)| {
             if cx >= m.log_x && cx < (m.log_x + m.log_w) && cy >= m.log_y && cy < (m.log_y + m.log_h)
             {
-                Some((cx - m.log_x, cy - m.log_y))
+                Some(((cx - m.log_x) / cs, (cy - m.log_y) / cs))
             } else {
                 None
             }
@@ -291,9 +468,12 @@ pub fn show_all_overlay_windows(
             log_w: m.log_w,
             log_h: m.log_h,
             scale_factor: m.scale_factor,
+            coord_scale: m.coord_scale,
+            freeze_screen,
             initial_cursor: local_cursor,
             initial_selection: initial_selection.clone(),
             windows: windows.to_vec(),
+            all_monitors: all_monitors.clone(),
         };
 
         let target_bounds = {
@@ -334,6 +514,10 @@ pub fn show_all_overlay_windows(
                 let _ = win.set_focus();
             }
         } else {
+            let init_w = m.log_w / cs;
+            let init_h = m.log_h / cs;
+            let init_x = m.log_x / cs;
+            let init_y = m.log_y / cs;
             let win = WebviewWindowBuilder::new(
                 app,
                 &label,
@@ -346,11 +530,21 @@ pub fn show_all_overlay_windows(
             .skip_taskbar(true)
             .resizable(false)
             .shadow(false)
-            .inner_size(m.log_w, m.log_h)
-            .position(m.log_x, m.log_y)
+            .inner_size(init_w, init_h)
+            .position(init_x, init_y)
             .focused(idx == clamped_active)
             .build()
             .map_err(|e| format!("Failed to open overlay-{idx}: {e}"))?;
+            #[cfg(target_os = "macos")]
+            {
+                let _ = win.set_position(LogicalPosition::new(m.log_x, m.log_y));
+                let _ = win.set_size(LogicalSize::new(m.log_w, m.log_h));
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = win.set_position(PhysicalPosition::new(m.phys_x, m.phys_y));
+                let _ = win.set_size(PhysicalSize::new(m.phys_w, m.phys_h));
+            }
             bounds_cache.insert(label.clone(), target_bounds);
             let _ = win.set_ignore_cursor_events(false);
             let _ = app.emit_to(&label, "overlay-open", &info);
@@ -464,6 +658,7 @@ pub fn open_pin_window(
     img_height: u32,
     auto_translate: bool,
     no_activate: bool,
+    anchor_global: Option<(f64, f64)>,
 ) -> Result<String, String> {
     let label = format!("pin-{}", &image_id[..8.min(image_id.len())]);
     let url = format!(
@@ -488,8 +683,6 @@ pub fn open_pin_window(
         .resizable(true)
         .inner_size(win_w, win_h)
         .min_inner_size(640.0, 420.0)
-        .maximized(true)
-        .center()
         .focused(true);
 
     #[cfg(target_os = "macos")]
@@ -509,6 +702,8 @@ pub fn open_pin_window(
         .build()
         .map_err(|e| format!("Failed to open pin window: {e}"))?;
 
+    // Position on the monitor where capture happened (or cursor monitor) BEFORE maximizing
+    center_window_on_active_monitor(app, &win, win_w, win_h, anchor_global);
     sync_macos_activation_policy(app);
     let _ = win.maximize();
     let _ = win.set_focus();
@@ -517,7 +712,7 @@ pub fn open_pin_window(
 }
 
 /// Snipaste / CleanShot X style pure floating sticky image pinned on screen:
-/// - Opens in-place at exact capture coordinates & logical size (zero extra chrome)
+/// - Opens in-place at exact capture coordinates & logical/physical size (zero extra chrome)
 /// - Always on top, frameless, skip taskbar, freely draggable & resizable
 pub fn open_sticky_pin_window(
     app: &AppHandle,
@@ -529,8 +724,22 @@ pub fn open_sticky_pin_window(
 ) -> Result<String, String> {
     let label = format!("sticky-{}", &image_id[..8.min(image_id.len())]);
     let url = format!("/?window=sticky&id={image_id}");
-    let w = gw.max(48.0);
-    let h = gh.max(48.0);
+
+    #[cfg(target_os = "macos")]
+    let (init_x, init_y, init_w, init_h) = (gx, gy, gw.max(48.0), gh.max(48.0));
+
+    #[cfg(not(target_os = "macos"))]
+    let (init_x, init_y, init_w, init_h) = {
+        let sf = resolve_active_monitor(app, Some((gx + gw / 2.0, gy + gh / 2.0)))
+            .map(|m| m.scale_factor().max(1.0))
+            .unwrap_or(1.0);
+        (
+            gx / sf,
+            gy / sf,
+            (gw / sf).max(48.0),
+            (gh / sf).max(48.0),
+        )
+    };
 
     let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
         .title("TransShotX Pin")
@@ -540,12 +749,21 @@ pub fn open_sticky_pin_window(
         .skip_taskbar(true)
         .resizable(false)
         .shadow(true)
-        .position(gx, gy)
-        .inner_size(w, h)
+        .position(init_x, init_y)
+        .inner_size(init_w, init_h)
         .min_inner_size(32.0, 32.0)
         .focused(true)
         .build()
         .map_err(|e| format!("Failed to open sticky pin window: {e}"))?;
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = win.set_position(PhysicalPosition::new(gx.round() as i32, gy.round() as i32));
+        let _ = win.set_size(PhysicalSize::new(
+            gw.round().max(48.0) as u32,
+            gh.round().max(48.0) as u32,
+        ));
+    }
 
     let _ = win.set_focus();
     Ok(label)
@@ -596,7 +814,7 @@ pub fn toggle_quick_translate_window(app: &AppHandle) -> Result<(), String> {
         if win.is_visible().unwrap_or(false) {
             let _ = win.hide();
         } else {
-            let _ = win.center();
+            center_window_on_active_monitor(app, &win, 700.0, 560.0, None);
             let _ = win.show();
             let _ = win.set_focus();
         }
@@ -615,7 +833,6 @@ pub fn toggle_quick_translate_window(app: &AppHandle) -> Result<(), String> {
     .resizable(true)
     .inner_size(700.0, 560.0)
     .min_inner_size(520.0, 360.0)
-    .center()
     .focused(true);
 
     #[cfg(target_os = "macos")]
@@ -635,15 +852,19 @@ pub fn toggle_quick_translate_window(app: &AppHandle) -> Result<(), String> {
         .build()
         .map_err(|e| format!("Failed to open quick-translate window: {e}"))?;
 
+    center_window_on_active_monitor(app, &win, 700.0, 560.0, None);
     sync_macos_activation_policy(app);
     let _ = win.set_focus();
     Ok(())
 }
 
-pub fn open_ocr_result_window(app: &AppHandle) -> Result<(), String> {
+pub fn open_ocr_result_window(
+    app: &AppHandle,
+    anchor_global: Option<(f64, f64)>,
+) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("ocr-result") {
         let _ = app.emit_to("ocr-result", "ocr-result-refresh", ());
-        let _ = win.center();
+        center_window_on_active_monitor(app, &win, 1080.0, 680.0, anchor_global);
         let _ = win.show();
         sync_macos_activation_policy(app);
         let _ = win.set_focus();
@@ -661,7 +882,6 @@ pub fn open_ocr_result_window(app: &AppHandle) -> Result<(), String> {
     .resizable(true)
     .inner_size(1080.0, 680.0)
     .min_inner_size(760.0, 480.0)
-    .center()
     .focused(true);
 
     #[cfg(target_os = "macos")]
@@ -681,6 +901,7 @@ pub fn open_ocr_result_window(app: &AppHandle) -> Result<(), String> {
         .build()
         .map_err(|e| format!("Failed to open OCR window: {e}"))?;
 
+    center_window_on_active_monitor(app, &win, 1080.0, 680.0, anchor_global);
     sync_macos_activation_policy(app);
     let _ = win.set_focus();
     Ok(())
@@ -691,7 +912,7 @@ pub fn toggle_quick_chat_window(app: &AppHandle) -> Result<(), String> {
         if win.is_visible().unwrap_or(false) {
             let _ = win.hide();
         } else {
-            let _ = win.center();
+            center_window_on_active_monitor(app, &win, 640.0, 520.0, None);
             let _ = win.show();
             let _ = win.set_focus();
         }
@@ -710,7 +931,6 @@ pub fn toggle_quick_chat_window(app: &AppHandle) -> Result<(), String> {
     .resizable(true)
     .inner_size(640.0, 520.0)
     .min_inner_size(460.0, 360.0)
-    .center()
     .focused(true);
 
     #[cfg(target_os = "macos")]
@@ -730,6 +950,7 @@ pub fn toggle_quick_chat_window(app: &AppHandle) -> Result<(), String> {
         .build()
         .map_err(|e| format!("Failed to open quick-chat window: {e}"))?;
 
+    center_window_on_active_monitor(app, &win, 640.0, 520.0, None);
     sync_macos_activation_policy(app);
     let _ = win.set_focus();
     Ok(())
@@ -737,6 +958,9 @@ pub fn toggle_quick_chat_window(app: &AppHandle) -> Result<(), String> {
 
 pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("settings") {
+        if !win.is_visible().unwrap_or(false) {
+            center_window_on_active_monitor(app, &win, 880.0, 620.0, None);
+        }
         let _ = win.show();
         let _ = win.unminimize();
         sync_macos_activation_policy(app);
@@ -750,11 +974,11 @@ pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
         .resizable(true)
         .inner_size(880.0, 620.0)
         .min_inner_size(760.0, 540.0)
-        .center()
         .focused(true)
         .build()
         .map_err(|e| format!("Failed to open settings window: {e}"))?;
 
+    center_window_on_active_monitor(app, &win, 880.0, 620.0, None);
     sync_macos_activation_policy(app);
     let _ = win.set_focus();
     Ok(())
@@ -768,40 +992,68 @@ pub fn open_scroll_hud_window(
     gw: f64,
     gh: f64,
 ) -> Result<(), String> {
-    let hud_w = 520.0;
-    let hud_h = 56.0;
+    let hud_log_w = 520.0;
+    let hud_log_h = 56.0;
 
-    // Resolve actual logical bounds of the monitor containing the capture region (multi-monitor & 2K/4K safe)
+    // Resolve actual bounds of the monitor containing the capture region (multi-monitor & mixed-DPI safe)
     let cx = gx + gw / 2.0;
     let cy = gy + gh / 2.0;
-    let (mon_x, mon_y, mon_w, mon_h) = app
-        .available_monitors()
-        .ok()
-        .and_then(|mons| {
-            mons.into_iter()
-                .map(|m| {
-                    let sf = m.scale_factor().max(1.0);
-                    (
-                        m.position().x as f64 / sf,
-                        m.position().y as f64 / sf,
-                        m.size().width as f64 / sf,
-                        m.size().height as f64 / sf,
-                    )
-                })
-                .find(|&(mx, my, mw, mh)| cx >= mx && cx < mx + mw && cy >= my && cy < my + mh)
-        })
-        .unwrap_or((0.0, 0.0, 1440.0, 900.0));
+    let target_mon = resolve_active_monitor(app, Some((cx, cy)));
+
+    #[cfg(target_os = "macos")]
+    let (mon_x, mon_y, mon_w, mon_h, hud_w, hud_h, margin, bottom_pad, top_pad, gap) = {
+        let (mx, my, mw, mh) = target_mon
+            .map(|m| {
+                let sf = m.scale_factor().max(1.0);
+                (
+                    m.position().x as f64 / sf,
+                    m.position().y as f64 / sf,
+                    m.size().width as f64 / sf,
+                    m.size().height as f64 / sf,
+                )
+            })
+            .unwrap_or((0.0, 0.0, 1440.0, 900.0));
+        (mx, my, mw, mh, hud_log_w, hud_log_h, 16.0, 84.0, 36.0, 12.0)
+    };
+
+    #[cfg(not(target_os = "macos"))]
+    let (mon_x, mon_y, mon_w, mon_h, hud_w, hud_h, margin, bottom_pad, top_pad, gap) = {
+        let (mx, my, mw, mh, sf) = target_mon
+            .map(|m| {
+                let sf = m.scale_factor().max(1.0);
+                (
+                    m.position().x as f64,
+                    m.position().y as f64,
+                    m.size().width as f64,
+                    m.size().height as f64,
+                    sf,
+                )
+            })
+            .unwrap_or((0.0, 0.0, 1920.0, 1080.0, 1.0));
+        (
+            mx,
+            my,
+            mw,
+            mh,
+            hud_log_w * sf,
+            hud_log_h * sf,
+            16.0 * sf,
+            84.0 * sf,
+            36.0 * sf,
+            12.0 * sf,
+        )
+    };
 
     let hud_x = (gx + (gw - hud_w) / 2.0)
-        .max(mon_x + 16.0)
-        .min((mon_x + mon_w - hud_w - 16.0).max(mon_x + 16.0));
-    let safe_bottom = mon_y + mon_h - 84.0;
-    let hud_y = if gy + gh + hud_h + 16.0 <= safe_bottom {
-        gy + gh + 12.0
-    } else if gy - hud_h - 16.0 >= mon_y + 36.0 {
-        gy - hud_h - 12.0
+        .max(mon_x + margin)
+        .min((mon_x + mon_w - hud_w - margin).max(mon_x + margin));
+    let safe_bottom = mon_y + mon_h - bottom_pad;
+    let hud_y = if gy + gh + hud_h + margin <= safe_bottom {
+        gy + gh + gap
+    } else if gy - hud_h - margin >= mon_y + top_pad {
+        gy - hud_h - gap
     } else {
-        (safe_bottom - hud_h).max(mon_y + 36.0)
+        (safe_bottom - hud_h).max(mon_y + top_pad)
     };
 
     if let Some(win) = app.get_webview_window("scroll-hud") {
@@ -812,15 +1064,8 @@ pub fn open_scroll_hud_window(
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let sf = win.scale_factor().unwrap_or(1.0).max(1.0);
-            let _ = win.set_position(PhysicalPosition::new(
-                (hud_x * sf).round() as i32,
-                (hud_y * sf).round() as i32,
-            ));
-            let _ = win.set_size(PhysicalSize::new(
-                (hud_w * sf).round() as u32,
-                (hud_h * sf).round() as u32,
-            ));
+            let _ = win.set_position(PhysicalPosition::new(hud_x.round() as i32, hud_y.round() as i32));
+            let _ = win.set_size(PhysicalSize::new(hud_w.round() as u32, hud_h.round() as u32));
         }
         let _ = app.emit_to("scroll-hud", "scroll-hud-reset", ());
         set_window_capture_excluded(&win, true);
@@ -842,11 +1087,21 @@ pub fn open_scroll_hud_window(
     .skip_taskbar(true)
     .resizable(false)
     .shadow(false)
-    .position(hud_x, hud_y)
-    .inner_size(hud_w, hud_h)
+    .inner_size(hud_log_w, hud_log_h)
     .focused(false)
     .build()
     .map_err(|e| format!("Failed to open scroll HUD: {e}"))?;
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = win.set_position(LogicalPosition::new(hud_x, hud_y));
+        let _ = win.set_size(LogicalSize::new(hud_w, hud_h));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = win.set_position(PhysicalPosition::new(hud_x.round() as i32, hud_y.round() as i32));
+        let _ = win.set_size(PhysicalSize::new(hud_w.round() as u32, hud_h.round() as u32));
+    }
 
     set_window_capture_excluded(&win, true);
     elevate_macos_window_level(&win, 1001);

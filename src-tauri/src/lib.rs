@@ -15,8 +15,8 @@ use ai::{
 };
 use base64::Engine as _;
 use capture::{
-    CaptureStore, CapturedMonitor, GlobalRect, OverlayMonitorInfo, PinnedImagePayload,
-    encode_fast_png, encode_jpeg_base64,
+    CaptureStore, CapturedMonitor, GlobalRect, MonitorBoundsSummary, OverlayMonitorInfo,
+    PinnedImagePayload, encode_fast_png, encode_jpeg_base64, encode_jpeg_bytes,
 };
 use config::{
     AiProfile, AppConfig, ClipboardPolicy, ShortcutsConfig, ThemeMode, load_config,
@@ -85,6 +85,15 @@ struct OverlayCursorEvent {
     left_down: Option<bool>,
 }
 
+static CAPTURE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+struct CaptureFlightGuard;
+impl Drop for CaptureFlightGuard {
+    fn drop(&mut self) {
+        CAPTURE_IN_FLIGHT.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Industry-standard OS-level hardware cursor & focus driver for overlays:
 /// Runs ONLY while overlays are visible (~8ms / 120Hz, zero CPU when idle/closed).
 /// 1. Automatically focuses whichever monitor's overlay the cursor enters (multi-screen).
@@ -92,7 +101,7 @@ struct OverlayCursorEvent {
 ///    so macOS WKWebView can NEVER freeze the first click-drag!
 fn spawn_overlay_focus_watcher(
     app: AppHandle,
-    monitors: Vec<CapturedMonitor>,
+    monitors: Vec<MonitorBoundsSummary>,
     initial_idx: usize,
     session_id: u64,
     active_flag: Arc<AtomicBool>,
@@ -111,7 +120,7 @@ fn spawn_overlay_focus_watcher(
             let left_down = os_left_mouse_down();
             let is_down = left_down.unwrap_or(false);
 
-            let Some((gx, gy)) = current_cursor_logical(&app, &monitors) else {
+            let Some((gx, gy)) = window::current_cursor_global_point(&app) else {
                 continue;
             };
             let pos_i = (gx.round() as i32, gy.round() as i32);
@@ -146,14 +155,15 @@ fn spawn_overlay_focus_watcher(
             // Emit to the active monitor (or drag-origin monitor while holding left button)
             let target_idx = if is_down { last_idx } else { cur_idx };
             if let Some(m) = monitors.get(target_idx) {
+                let cs = m.coord_scale.max(1.0);
                 let label = format!("overlay-{target_idx}");
                 let _ = app.emit_to(
                     &label,
                     "overlay-cursor",
                     OverlayCursorEvent {
                         session_id,
-                        lx: gx - m.log_x,
-                        ly: gy - m.log_y,
+                        lx: (gx - m.log_x) / cs,
+                        ly: (gy - m.log_y) / cs,
                         left_down,
                     },
                 );
@@ -162,61 +172,10 @@ fn spawn_overlay_focus_watcher(
     });
 }
 
-#[cfg(target_os = "macos")]
-fn macos_cursor_logical_point() -> Option<(i32, i32)> {
-    use std::ffi::c_void;
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct CGPoint {
-        x: f64,
-        y: f64,
-    }
-
-    #[link(name = "CoreGraphics", kind = "framework")]
-    extern "C" {
-        fn CGEventCreate(source: *const c_void) -> *const c_void;
-        fn CGEventGetLocation(event: *const c_void) -> CGPoint;
-        fn CFRelease(cf: *const c_void);
-    }
-
-    unsafe {
-        let ev = CGEventCreate(std::ptr::null());
-        if ev.is_null() {
-            return None;
-        }
-        let pt = CGEventGetLocation(ev);
-        CFRelease(ev);
-        Some((pt.x.round() as i32, pt.y.round() as i32))
-    }
-}
-
-fn current_cursor_logical(app: &AppHandle, monitors: &[CapturedMonitor]) -> Option<(f64, f64)> {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = (app, monitors);
-        macos_cursor_logical_point().map(|(x, y)| (x as f64, y as f64))
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        app.cursor_position().ok().and_then(|c| {
-            monitors.iter().find_map(|m| {
-                if c.x >= m.phys_x as f64
-                    && c.x < (m.phys_x as f64 + m.phys_w as f64)
-                    && c.y >= m.phys_y as f64
-                    && c.y < (m.phys_y as f64 + m.phys_h as f64)
-                {
-                    Some((
-                        m.log_x + (c.x - m.phys_x as f64) / m.scale_factor,
-                        m.log_y + (c.y - m.phys_y as f64) / m.scale_factor,
-                    ))
-                } else {
-                    None
-                }
-            })
-        })
-    }
+fn current_cursor_logical(app: &AppHandle, _monitors: &[CapturedMonitor]) -> Option<(f64, f64)> {
+    // Both macOS (global logical points) and Windows/Linux (global physical pixels)
+    // directly match `CapturedMonitor.log_x/log_y/log_w/log_h`!
+    window::current_cursor_global_point(app)
 }
 
 fn find_active_monitor_index(app: &AppHandle, monitors: &[CapturedMonitor]) -> usize {
@@ -230,24 +189,83 @@ fn find_active_monitor_index(app: &AppHandle, monitors: &[CapturedMonitor]) -> u
     0
 }
 
+fn monitor_bounds_summaries(monitors: &[CapturedMonitor]) -> Vec<MonitorBoundsSummary> {
+    monitors
+        .iter()
+        .enumerate()
+        .map(|(i, m)| MonitorBoundsSummary {
+            index: i,
+            log_x: m.log_x,
+            log_y: m.log_y,
+            log_w: m.log_w,
+            log_h: m.log_h,
+            scale_factor: m.scale_factor,
+            coord_scale: m.coord_scale,
+        })
+        .collect()
+}
+
 fn trigger_region_capture(app: &AppHandle) -> Result<(), String> {
+    if CAPTURE_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let _guard = CaptureFlightGuard;
+
     if !permissions::check_permissions().all_granted {
         let _ = window::open_settings_window(app);
         return Err("请先授予录屏与系统录音权限后再使用截屏".into());
     }
     let state = app.state::<AppState>();
-    let monitors = state.capture.capture_all_screens()?;
+
+    // On macOS, enumerate visible windows (~1ms via CGWindowList) in parallel with screen capture
+    // so both complete together with zero extra wait time.
+    #[cfg(target_os = "macos")]
+    let (monitors, windows) = {
+        let (cap_res, win_list) = std::thread::scope(|s| {
+            let h_win = s.spawn(|| state.capture.snapshot_visible_windows(&[]));
+            let cap = state.capture.capture_all_screens();
+            let wins = h_win.join().unwrap_or_default();
+            (cap, wins)
+        });
+        (cap_res?, win_list)
+    };
+
+    #[cfg(not(target_os = "macos"))]
+    let (monitors, windows) = {
+        let mons = state.capture.capture_all_screens()?;
+        (mons, Vec::new())
+    };
+
     let cursor_log = current_cursor_logical(app, &monitors);
     let active_idx = find_active_monitor_index(app, &monitors);
+    let freeze_screen = state.config.lock().freeze_screen_on_capture;
+    let session_id = window::show_all_overlay_windows(
+        app,
+        &monitors,
+        &windows,
+        active_idx,
+        cursor_log,
+        None,
+        freeze_screen,
+    )?;
 
-    // Enumerate visible windows (~1ms via native CGWindowList on macOS) BEFORE showing overlays
-    // so pressing Space immediately on Frame 0 always has every window ready.
-    let windows = state.capture.snapshot_visible_windows(&monitors);
-    let session_id = window::show_all_overlay_windows(app, &monitors, &windows, active_idx, cursor_log, None)?;
+    // On Windows/Linux, populate visible window rects asynchronously right after showing the overlay
+    // so EnumWindows never delays the overlay from appearing.
+    #[cfg(not(target_os = "macos"))]
+    {
+        let app_bg = app.clone();
+        let monitors_bg = monitors.clone();
+        std::thread::spawn(move || {
+            let st = app_bg.state::<AppState>();
+            let wins = st.capture.snapshot_visible_windows(&monitors_bg);
+            let _ = app_bg.emit("overlay-windows", &wins);
+        });
+    }
 
+    let summaries = monitor_bounds_summaries(&monitors);
     spawn_overlay_focus_watcher(
         app.clone(),
-        monitors,
+        summaries,
         active_idx,
         session_id,
         state.overlay_active.clone(),
@@ -256,6 +274,11 @@ fn trigger_region_capture(app: &AppHandle) -> Result<(), String> {
 }
 
 fn trigger_fullscreen_capture(app: &AppHandle) -> Result<(), String> {
+    if CAPTURE_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let _guard = CaptureFlightGuard;
+
     if !permissions::check_permissions().all_granted {
         let _ = window::open_settings_window(app);
         return Err("请先授予录屏与系统录音权限后再使用截屏".into());
@@ -272,7 +295,16 @@ fn trigger_fullscreen_capture(app: &AppHandle) -> Result<(), String> {
         h: active.log_h,
     };
 
-    let session_id = window::show_all_overlay_windows(app, &monitors, &[], active_idx, cursor_log, Some(full_rect))?;
+    let freeze_screen = state.config.lock().freeze_screen_on_capture;
+    let session_id = window::show_all_overlay_windows(
+        app,
+        &monitors,
+        &[],
+        active_idx,
+        cursor_log,
+        Some(full_rect),
+        freeze_screen,
+    )?;
 
     let app_bg = app.clone();
     let monitors_bg = monitors.clone();
@@ -282,9 +314,10 @@ fn trigger_fullscreen_capture(app: &AppHandle) -> Result<(), String> {
         let _ = app_bg.emit("overlay-windows", &wins);
     });
 
+    let summaries = monitor_bounds_summaries(&monitors);
     spawn_overlay_focus_watcher(
         app.clone(),
-        monitors,
+        summaries,
         active_idx,
         session_id,
         state.overlay_active.clone(),
@@ -1067,7 +1100,21 @@ fn get_overlay_screen(state: State<AppState>, idx: usize) -> Result<OverlayMonit
     let m = list
         .get(idx)
         .ok_or_else(|| "No captured screen available".to_string())?;
+    let all_monitors: Vec<MonitorBoundsSummary> = list
+        .iter()
+        .enumerate()
+        .map(|(i, mon)| MonitorBoundsSummary {
+            index: i,
+            log_x: mon.log_x,
+            log_y: mon.log_y,
+            log_w: mon.log_w,
+            log_h: mon.log_h,
+            scale_factor: mon.scale_factor,
+            coord_scale: mon.coord_scale,
+        })
+        .collect();
     let windows = state.capture.visible_windows.lock().clone();
+    let freeze_screen = state.config.lock().freeze_screen_on_capture;
     Ok(OverlayMonitorInfo {
         session_id: window::current_overlay_session_id(),
         index: idx,
@@ -1076,10 +1123,30 @@ fn get_overlay_screen(state: State<AppState>, idx: usize) -> Result<OverlayMonit
         log_w: m.log_w,
         log_h: m.log_h,
         scale_factor: m.scale_factor,
+        coord_scale: m.coord_scale,
+        freeze_screen,
         initial_cursor: None,
         initial_selection: None,
         windows,
+        all_monitors,
     })
+}
+
+#[tauri::command]
+async fn get_overlay_frame(app: AppHandle, idx: usize) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let rgba = {
+            let list = state.capture.captured_monitors.lock();
+            list.get(idx)
+                .map(|m| m.rgba.clone())
+                .ok_or_else(|| "No captured screen available".to_string())?
+        };
+        let jpeg = encode_jpeg_bytes(rgba.as_ref(), 92)?;
+        Ok(tauri::ipc::Response::new(jpeg))
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
 }
 
 #[tauri::command]
@@ -1140,6 +1207,7 @@ async fn finish_scroll_capture(app: AppHandle, action: String) -> Result<(), Str
                     pinned.height,
                     true,
                     cfg.game_mode_no_activate,
+                    None,
                 )?;
             }
         }
@@ -1214,7 +1282,7 @@ async fn complete_region_capture(
                     img_width: img_w,
                     img_height: img_h,
                 });
-                window::open_ocr_result_window(&app)?;
+                window::open_ocr_result_window(&app, Some((gx + gw / 2.0, gy + gh / 2.0)))?;
 
                 let app_ocr = app.clone();
                 std::thread::spawn(move || {
@@ -1253,6 +1321,7 @@ async fn complete_region_capture(
                     pinned.height,
                     true,
                     cfg.game_mode_no_activate,
+                    Some((gx + gw / 2.0, gy + gh / 2.0)),
                 )?;
             }
         }
@@ -1320,7 +1389,7 @@ async fn extract_pinned_ocr(app: AppHandle, id: String) -> Result<String, String
             img_width: img.width,
             img_height: img.height,
         });
-        window::open_ocr_result_window(&app)?;
+        window::open_ocr_result_window(&app, None)?;
 
         let ocr_res = ocr::recognize_rgba_with_engine(&img.rgba, &ocr_engine);
         *state.ocr_popup_payload.lock() = Some(OcrPopupPayload {
@@ -1847,6 +1916,7 @@ pub fn run() {
             render_blur_patch,
             sample_magnifier,
             get_overlay_screen,
+            get_overlay_frame,
             cancel_overlay,
             complete_region_capture,
             start_scroll_capture,

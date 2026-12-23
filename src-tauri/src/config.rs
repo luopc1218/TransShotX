@@ -239,6 +239,8 @@ fn default_proxy_mode() -> String {
 pub struct AppConfig {
     #[serde(default = "default_true")]
     pub ai_enabled: bool,
+    #[serde(default)]
+    pub freeze_screen_on_capture: bool,
     #[serde(default = "default_true")]
     pub ocr_mode_enabled: bool,
     #[serde(default = "default_ocr_engine")]
@@ -284,6 +286,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             ai_enabled: true,
+            freeze_screen_on_capture: false,
             ocr_mode_enabled: true,
             ocr_engine: default_ocr_engine(),
             clipboard_notify: true,

@@ -106,6 +106,7 @@ export type ProxyMode = "system" | "direct" | "custom";
 
 export interface AppConfig {
   ai_enabled: boolean;
+  freeze_screen_on_capture?: boolean;
   ocr_mode_enabled?: boolean;
   ocr_engine?: string;
   proxy_mode?: ProxyMode;
@@ -149,6 +150,16 @@ export interface WindowRectInfo {
   app_name: string;
 }
 
+export interface MonitorBoundsSummary {
+  index: number;
+  log_x: number;
+  log_y: number;
+  log_w: number;
+  log_h: number;
+  scale_factor: number;
+  coord_scale?: number;
+}
+
 export interface OverlayMonitorInfo {
   session_id: number;
   index: number;
@@ -157,9 +168,12 @@ export interface OverlayMonitorInfo {
   log_w: number;
   log_h: number;
   scale_factor: number;
+  coord_scale?: number;
+  freeze_screen?: boolean;
   initial_cursor: [number, number] | null;
   initial_selection: GlobalRect | null;
   windows: WindowRectInfo[];
+  all_monitors?: MonitorBoundsSummary[];
 }
 
 export interface PinnedImagePayload {

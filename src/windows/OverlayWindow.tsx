@@ -93,6 +93,8 @@ export const OverlayWindow: React.FC = () => {
 
   // Direct DOM refs for 120fps GPU-composited mask & crosshair (zero React setState on mousemove!)
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const frozenImgRef = useRef<HTMLImageElement | null>(null);
+  const frozenBlobUrlRef = useRef<string | null>(null);
   const maskGroupRef = useRef<HTMLDivElement | null>(null);
   const maskFullRef = useRef<HTMLDivElement | null>(null);
   const maskTopRef = useRef<HTMLDivElement | null>(null);
@@ -121,9 +123,12 @@ export const OverlayWindow: React.FC = () => {
     log_w: window.innerWidth,
     log_h: window.innerHeight,
     scale_factor: window.devicePixelRatio || 1,
+    coord_scale: 1,
+    freeze_screen: false,
     initial_cursor: null,
     initial_selection: null,
     windows: [],
+    all_monitors: [],
   });
 
   // Mutable high-frequency drag state (never triggers React render while dragging!)
@@ -149,7 +154,6 @@ export const OverlayWindow: React.FC = () => {
   const blurStyleRef = useRef<BlurStyle>("gaussian");
   const blurImgCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const syncRafRef = useRef<number | null>(null);
-  const fadeRafRef = useRef<number | null>(null);
 
   // Low-frequency React state ONLY for toolbar visibility and tool buttons
   const [toolbarSelection, setToolbarSelection] = useState<GlobalRect | null>(null);
@@ -167,15 +171,51 @@ export const OverlayWindow: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [aiEnabled, setAiEnabled] = useState(true);
 
+  const pickOwnerMonitorIdx = (
+    sel: GlobalRect,
+    anchorX: number,
+    anchorY: number,
+    mon: OverlayMonitorInfo
+  ): number => {
+    const list = mon.all_monitors && mon.all_monitors.length > 0 ? mon.all_monitors : [mon];
+    const direct = list.find(
+      (m) =>
+        anchorX >= m.log_x &&
+        anchorX < m.log_x + m.log_w &&
+        anchorY >= m.log_y &&
+        anchorY < m.log_y + m.log_h
+    );
+    if (direct) return direct.index;
+
+    // Fallback for L-shaped / mismatched-height multi-monitor dead zones:
+    // pick the monitor with the largest intersection area with the selection.
+    let bestIdx = mon.index;
+    let bestArea = -1;
+    for (const m of list) {
+      const ix1 = Math.max(sel.x, m.log_x);
+      const iy1 = Math.max(sel.y, m.log_y);
+      const ix2 = Math.min(sel.x + sel.w, m.log_x + m.log_w);
+      const iy2 = Math.min(sel.y + sel.h, m.log_y + m.log_h);
+      const area = Math.max(0, ix2 - ix1) * Math.max(0, iy2 - iy1);
+      if (area > bestArea) {
+        bestArea = area;
+        bestIdx = m.index;
+      }
+    }
+    return bestIdx;
+  };
+
   const drawAnnotation = (
     ctx: CanvasRenderingContext2D,
     anno: Annotation,
     offsetX: number,
-    offsetY: number
+    offsetY: number,
+    coordScale = 1
   ) => {
+    const cs = Math.max(1, coordScale);
     if (anno.tool === "text") {
       if (!anno.text?.trim() || anno.points.length === 0) return;
-      const p0 = { x: anno.points[0].x - offsetX, y: anno.points[0].y - offsetY };
+      const p0 = { x: (anno.points[0].x - offsetX) / cs, y: (anno.points[0].y - offsetY) / cs };
       const fs = anno.fontSize || strokeSizeToFontSize(anno.size);
       ctx.save();
       ctx.font = `600 ${fs}px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`;
@@ -201,10 +241,10 @@ export const OverlayWindow: React.FC = () => {
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
-    const p0 = { x: anno.points[0].x - offsetX, y: anno.points[0].y - offsetY };
+    const p0 = { x: (anno.points[0].x - offsetX) / cs, y: (anno.points[0].y - offsetY) / cs };
     const pLast = {
-      x: anno.points[anno.points.length - 1].x - offsetX,
-      y: anno.points[anno.points.length - 1].y - offsetY,
+      x: (anno.points[anno.points.length - 1].x - offsetX) / cs,
+      y: (anno.points[anno.points.length - 1].y - offsetY) / cs,
     };
 
     if (anno.tool === "rect") {
@@ -233,7 +273,7 @@ export const OverlayWindow: React.FC = () => {
       ctx.beginPath();
       ctx.moveTo(p0.x, p0.y);
       for (let i = 1; i < anno.points.length; i++) {
-        ctx.lineTo(anno.points[i].x - offsetX, anno.points[i].y - offsetY);
+        ctx.lineTo((anno.points[i].x - offsetX) / cs, (anno.points[i].y - offsetY) / cs);
       }
       ctx.stroke();
     } else if (anno.tool === "mosaic") {
@@ -244,7 +284,7 @@ export const OverlayWindow: React.FC = () => {
       if (anno.blurDataUrl) {
         const cached = blurImgCacheRef.current.get(anno.blurDataUrl);
         if (cached && cached.complete) {
-          const pad = anno.blurPad ?? 0;
+          const pad = (anno.blurPad ?? 0) / cs;
           ctx.drawImage(cached, rx - pad, ry - pad, rw + pad * 2, rh + pad * 2);
         }
       } else {
@@ -281,17 +321,18 @@ export const OverlayWindow: React.FC = () => {
 
     const sel = selRef.current;
     const mon = monitorRef.current;
+    const cs = mon.coord_scale || 1;
     const list = annotationsRef.current;
     const cur = currentAnnoRef.current;
 
     if (sel && (list.length > 0 || cur)) {
-      const lx = sel.x - mon.log_x;
-      const ly = sel.y - mon.log_y;
+      const lx = (sel.x - mon.log_x) / cs;
+      const ly = (sel.y - mon.log_y) / cs;
       ctx.beginPath();
-      ctx.rect(lx, ly, sel.w, sel.h);
+      ctx.rect(lx, ly, sel.w / cs, sel.h / cs);
       ctx.clip();
-      list.forEach((a) => drawAnnotation(ctx, a, mon.log_x, mon.log_y));
-      if (cur) drawAnnotation(ctx, cur, mon.log_x, mon.log_y);
+      list.forEach((a) => drawAnnotation(ctx, a, mon.log_x, mon.log_y, cs));
+      if (cur) drawAnnotation(ctx, cur, mon.log_x, mon.log_y, cs);
     }
     ctx.restore();
   }, []);
@@ -299,6 +340,7 @@ export const OverlayWindow: React.FC = () => {
   /** Directly update the 4 GPU-composited mask divs & selection border — <0.1ms per frame! */
   const applySelectionToDom = useCallback((sel: GlobalRect | null) => {
     const mon = monitorRef.current;
+    const cs = mon.coord_scale || 1;
     const w = window.innerWidth;
     const h = window.innerHeight;
 
@@ -323,10 +365,12 @@ export const OverlayWindow: React.FC = () => {
       return;
     }
 
-    const lx = sel.x - mon.log_x;
-    const ly = sel.y - mon.log_y;
-    const lx2 = lx + sel.w;
-    const ly2 = ly + sel.h;
+    const lx = (sel.x - mon.log_x) / cs;
+    const ly = (sel.y - mon.log_y) / cs;
+    const lw = sel.w / cs;
+    const lh = sel.h / cs;
+    const lx2 = lx + lw;
+    const ly2 = ly + lh;
 
     // If selection doesn't intersect this monitor, just dim the whole screen
     if (lx2 <= 0 || ly2 <= 0 || lx >= w || ly >= h) {
@@ -373,13 +417,16 @@ export const OverlayWindow: React.FC = () => {
     // Selection border box (GPU-transformed!)
     box.style.display = "block";
     box.style.transform = `translate3d(${lx}px, ${ly}px, 0)`;
-    box.style.width = `${sel.w}px`;
-    box.style.height = `${sel.h}px`;
+    box.style.width = `${lw}px`;
+    box.style.height = `${lh}px`;
 
-    // Dimension badge (only on monitor owning top-left corner)
-    if (lx >= 0 && lx < w && ly >= 0 && ly < h) {
+    // Dimension badge (owner of top-left corner, with dead-zone fallback for heterogenous multi-monitor)
+    const badgeOwner = pickOwnerMonitorIdx(sel, sel.x, sel.y, mon);
+    if (badgeOwner === mon.index) {
       badge.style.display = "block";
-      badge.style.transform = `translate3d(${Math.max(8, lx)}px, ${Math.max(8, ly - 26)}px, 0)`;
+      const bx = Math.min(Math.max(8, cx1), Math.max(8, w - 140));
+      const by = Math.max(8, cy1 - 26);
+      badge.style.transform = `translate3d(${bx}px, ${by}px, 0)`;
       const dimText = `${Math.round(sel.w)} × ${Math.round(sel.h)}`;
       badge.textContent =
         windowModeRef.current && hoveredWinLabelRef.current
@@ -501,16 +548,24 @@ export const OverlayWindow: React.FC = () => {
     [myIdx]
   );
 
+  const clearFrozenFrame = useCallback(() => {
+    if (frozenImgRef.current) {
+      frozenImgRef.current.style.display = "none";
+      frozenImgRef.current.removeAttribute("src");
+    }
+    if (frozenBlobUrlRef.current) {
+      URL.revokeObjectURL(frozenBlobUrlRef.current);
+      frozenBlobUrlRef.current = null;
+    }
+  }, []);
+
   /** Synchronously tear down all transient DOM/rAF state before hiding so next open NEVER flashes old selection */
   const clearBeforeHide = useCallback(() => {
     if (syncRafRef.current !== null) {
       cancelAnimationFrame(syncRafRef.current);
       syncRafRef.current = null;
     }
-    if (fadeRafRef.current !== null) {
-      cancelAnimationFrame(fadeRafRef.current);
-      fadeRafRef.current = null;
-    }
+    clearFrozenFrame();
     magInFlightRef.current = false;
     magPendingRef.current = null;
     selRef.current = null;
@@ -530,10 +585,6 @@ export const OverlayWindow: React.FC = () => {
     hideMagnifier();
     applySelectionToDom(null);
     renderAnnotationsCanvas();
-    if (maskGroupRef.current) {
-      maskGroupRef.current.style.transition = "none";
-      maskGroupRef.current.style.opacity = "0";
-    }
     setActiveTool("select");
     setAnnoCount(0);
     setSubmitting(false);
@@ -550,10 +601,6 @@ export const OverlayWindow: React.FC = () => {
       if (syncRafRef.current !== null) {
         cancelAnimationFrame(syncRafRef.current);
         syncRafRef.current = null;
-      }
-      if (fadeRafRef.current !== null) {
-        cancelAnimationFrame(fadeRafRef.current);
-        fadeRafRef.current = null;
       }
       magInFlightRef.current = false;
     magPendingRef.current = null;
@@ -590,11 +637,32 @@ export const OverlayWindow: React.FC = () => {
       applySelectionToDom(selRef.current);
       renderAnnotationsCanvas();
 
+      clearFrozenFrame();
+      if (info.freeze_screen) {
+        const sid = info.session_id;
+        invoke<ArrayBuffer>("get_overlay_frame", { idx: myIdx })
+          .then((ab) => {
+            if (sid !== sessionIdRef.current || scrollMaskModeRef.current) return;
+            const blob = new Blob([ab], { type: "image/jpeg" });
+            const url = URL.createObjectURL(blob);
+            if (frozenBlobUrlRef.current) {
+              URL.revokeObjectURL(frozenBlobUrlRef.current);
+            }
+            frozenBlobUrlRef.current = url;
+            if (frozenImgRef.current) {
+              frozenImgRef.current.src = url;
+              frozenImgRef.current.style.display = "block";
+            }
+          })
+          .catch(() => {});
+      }
+
       // Immediately render crosshair & magnifier on Frame 0 under the user's cursor (zero click needed!)
       if (!info.initial_selection && info.initial_cursor) {
         window.focus();
         const [cx, cy] = info.initial_cursor;
-        lastMouseGlobalRef.current = { x: info.log_x + cx, y: info.log_y + cy };
+        const cs = info.coord_scale || 1;
+        lastMouseGlobalRef.current = { x: info.log_x + cx * cs, y: info.log_y + cy * cs };
         if (crossHRef.current) {
           crossHRef.current.style.display = "block";
           crossHRef.current.style.transform = `translate3d(0, ${cy}px, 0)`;
@@ -605,25 +673,8 @@ export const OverlayWindow: React.FC = () => {
         }
         updateMagnifierAt(cx, cy);
       }
-
-      // Zero-reflow double-rAF GPU-composited 140ms fade-in
-      const group = maskGroupRef.current;
-      if (group) {
-        group.style.transition = "none";
-        group.style.opacity = "0";
-        fadeRafRef.current = requestAnimationFrame(() => {
-          fadeRafRef.current = requestAnimationFrame(() => {
-            fadeRafRef.current = null;
-            if (maskGroupRef.current) {
-              maskGroupRef.current.style.transition =
-                "opacity 140ms cubic-bezier(0.16, 1, 0.3, 1)";
-              maskGroupRef.current.style.opacity = "1";
-            }
-          });
-        });
-      }
     },
-    [applySelectionToDom, renderAnnotationsCanvas, updateMagnifierAt]
+    [applySelectionToDom, renderAnnotationsCanvas, updateMagnifierAt, clearFrozenFrame, myIdx]
   );
 
   useEffect(() => {
@@ -664,8 +715,9 @@ export const OverlayWindow: React.FC = () => {
         if (remoteDraggingRef.current) return;
         const { lx, ly, left_down } = event.payload;
         const mon = monitorRef.current;
-        const gx = mon.log_x + lx;
-        const gy = mon.log_y + ly;
+        const cs = mon.coord_scale || 1;
+        const gx = mon.log_x + lx * cs;
+        const gy = mon.log_y + ly * cs;
         lastMouseGlobalRef.current = { x: gx, y: gy };
 
         // Hardware rising-edge fallback: if macOS AppKit/game focus transition swallowed the
@@ -818,6 +870,7 @@ export const OverlayWindow: React.FC = () => {
     register(
       listen<GlobalRect>("overlay-scroll-mode", (event) => {
         const rect = event.payload;
+        clearFrozenFrame();
         dragModeRef.current = "none";
         remoteDraggingRef.current = false;
         annotationsRef.current = [];
@@ -829,10 +882,6 @@ export const OverlayWindow: React.FC = () => {
         renderAnnotationsCanvas();
         if (badgeRef.current) {
           badgeRef.current.style.display = "none";
-        }
-        if (maskGroupRef.current) {
-          maskGroupRef.current.style.transition = "none";
-          maskGroupRef.current.style.opacity = "1";
         }
         setToolbarSelection(null);
         scrollMaskModeRef.current = true;
@@ -944,15 +993,18 @@ export const OverlayWindow: React.FC = () => {
 
       let annotatedBase64: string | null = null;
       if (annotationsRef.current.length > 0) {
-        const sf = Math.max(1, monitorRef.current.scale_factor);
+        const mon = monitorRef.current;
+        const sf = Math.max(1, mon.scale_factor);
+        const cs = Math.max(1, mon.coord_scale || 1);
+        const pxScale = sf / cs;
         const exportCanvas = document.createElement("canvas");
-        exportCanvas.width = Math.max(2, Math.round(sel.w * sf));
-        exportCanvas.height = Math.max(2, Math.round(sel.h * sf));
+        exportCanvas.width = Math.max(2, Math.round(sel.w * pxScale));
+        exportCanvas.height = Math.max(2, Math.round(sel.h * pxScale));
         const ectx = exportCanvas.getContext("2d");
         if (ectx) {
           ectx.save();
           ectx.scale(sf, sf);
-          annotationsRef.current.forEach((a) => drawAnnotation(ectx, a, sel.x, sel.y));
+          annotationsRef.current.forEach((a) => drawAnnotation(ectx, a, sel.x, sel.y, cs));
           ectx.restore();
           annotatedBase64 = exportCanvas.toDataURL("image/png");
         }
@@ -1072,10 +1124,11 @@ export const OverlayWindow: React.FC = () => {
           scheduleSyncBroadcast(false);
           const pt = lastMouseGlobalRef.current;
           const mon = monitorRef.current;
+          const cs = mon.coord_scale || 1;
           if (pt) {
-            const lx = pt.x - mon.log_x;
-            const ly = pt.y - mon.log_y;
-            if (lx >= 0 && lx < mon.log_w && ly >= 0 && ly < mon.log_h) {
+            const lx = (pt.x - mon.log_x) / cs;
+            const ly = (pt.y - mon.log_y) / cs;
+            if (lx >= 0 && lx < mon.log_w / cs && ly >= 0 && ly < mon.log_h / cs) {
               if (crossHRef.current) {
                 crossHRef.current.style.display = "block";
                 crossHRef.current.style.transform = `translate3d(0, ${ly}px, 0)`;
@@ -1105,7 +1158,8 @@ export const OverlayWindow: React.FC = () => {
         ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)
       ) {
         e.preventDefault();
-        const step = e.shiftKey ? 10 : 1;
+        const cs = monitorRef.current.coord_scale || 1;
+        const step = (e.shiftKey ? 10 : 1) * cs;
         const cur = selRef.current;
         const next: GlobalRect = {
           ...cur,
@@ -1134,8 +1188,9 @@ export const OverlayWindow: React.FC = () => {
 
   const hitTestResizeHandle = (gx: number, gy: number, r: GlobalRect | null): ResizeHandle | null => {
     if (!r || r.w < 6 || r.h < 6) return null;
-    const cornerHit = 10;
-    const edgeHit = 6;
+    const cs = monitorRef.current.coord_scale || 1;
+    const cornerHit = 10 * cs;
+    const edgeHit = 6 * cs;
     const x1 = r.x;
     const y1 = r.y;
     const x2 = r.x + r.w;
@@ -1167,8 +1222,9 @@ export const OverlayWindow: React.FC = () => {
     const onWinMove = (e: MouseEvent) => {
       const mode = dragModeRef.current;
       const mon = monitorRef.current;
-      const gx = mon.log_x + e.clientX;
-      const gy = mon.log_y + e.clientY;
+      const cs = mon.coord_scale || 1;
+      const gx = mon.log_x + e.clientX * cs;
+      const gy = mon.log_y + e.clientY * cs;
       lastMouseGlobalRef.current = { x: gx, y: gy };
 
       if (mode === "none") {
@@ -1337,10 +1393,11 @@ export const OverlayWindow: React.FC = () => {
         scheduleSyncBroadcast(false);
         const pt = lastMouseGlobalRef.current;
         const mon = monitorRef.current;
+        const cs = mon.coord_scale || 1;
         if (pt) {
-          const lx = pt.x - mon.log_x;
-          const ly = pt.y - mon.log_y;
-          if (lx >= 0 && lx < mon.log_w && ly >= 0 && ly < mon.log_h) {
+          const lx = (pt.x - mon.log_x) / cs;
+          const ly = (pt.y - mon.log_y) / cs;
+          if (lx >= 0 && lx < mon.log_w / cs && ly >= 0 && ly < mon.log_h / cs) {
             if (crossHRef.current) {
               crossHRef.current.style.display = "block";
               crossHRef.current.style.transform = `translate3d(0, ${ly}px, 0)`;
@@ -1387,8 +1444,9 @@ export const OverlayWindow: React.FC = () => {
     // Prevent macOS WKWebView from hijacking the very first drag as a native text/drag gesture
     e.preventDefault();
     const mon = monitorRef.current;
-    const gx = mon.log_x + e.clientX;
-    const gy = mon.log_y + e.clientY;
+    const cs = mon.coord_scale || 1;
+    const gx = mon.log_x + e.clientX * cs;
+    const gy = mon.log_y + e.clientY * cs;
     const curSel = selRef.current;
 
     // 0. Window Selection Mode: click locks the highlighted window & opens toolbar
@@ -1482,30 +1540,31 @@ export const OverlayWindow: React.FC = () => {
 
     const anchorX = sel.x + sel.w - 1;
     const anchorY = sel.y + sel.h - 1;
-    const belongsHere =
-      anchorX >= mon.log_x &&
-      anchorX < mon.log_x + mon.log_w &&
-      anchorY >= mon.log_y &&
-      anchorY < mon.log_y + mon.log_h;
-    if (!belongsHere) return null;
+    const ownerIdx = pickOwnerMonitorIdx(sel, anchorX, anchorY, mon);
+    if (ownerIdx !== mon.index) return null;
 
-    const lx = sel.x - mon.log_x;
-    const ly = sel.y - mon.log_y;
+    const cs = mon.coord_scale || 1;
+    const lx = (sel.x - mon.log_x) / cs;
+    const ly = (sel.y - mon.log_y) / cs;
+    const lw = sel.w / cs;
+    const lh = sel.h / cs;
     const toolbarW = 660;
     const toolbarH = 44;
     const safeTop = 44;
     const safeBottom = 104;
 
-    let left = lx + sel.w - toolbarW;
+    let left = Math.min(window.innerWidth - 16, lx + lw) - toolbarW;
     if (left < 16) left = Math.max(16, lx);
     if (left + toolbarW > window.innerWidth - 16) left = window.innerWidth - toolbarW - 16;
 
-    let top = ly + sel.h + 10;
+    const visBottom = Math.min(window.innerHeight, ly + lh);
+    const visTop = Math.max(0, ly);
+    let top = visBottom + 10;
     if (top + toolbarH > window.innerHeight - safeBottom) {
-      if (ly < toolbarH + safeTop + 12) {
+      if (visTop < toolbarH + safeTop + 12) {
         top = Math.max(safeTop, window.innerHeight - toolbarH - safeBottom);
       } else {
-        top = Math.max(safeTop, ly - toolbarH - 10);
+        top = Math.max(safeTop, visTop - toolbarH - 10);
       }
     }
     return { left, top };
@@ -1569,14 +1628,21 @@ export const OverlayWindow: React.FC = () => {
         }
       }}
     >
+      {/* Optional frozen-frame background image (enabled via Settings -> Freeze screen on capture) */}
+      <img
+        ref={frozenImgRef}
+        alt=""
+        draggable={false}
+        className="pointer-events-none fixed inset-0 w-full h-full object-fill hidden"
+      />
+
       {/* 1/255 alpha hit-test layer so macOS transparent NSWindow intercepts 100% of clicks (in scroll-mask mode, overlay is excluded from OS screen capture via NSWindowSharingNone/WDA_EXCLUDEFROMCAPTURE) */}
       <div className="fixed inset-0 bg-black/[0.005]" />
 
-      {/* GPU-composited dim masks with 150ms smooth fade-in (either full screen OR 4 surrounding strips) */}
+      {/* Instant GPU-composited dim masks (zero fade-in delay) */}
       <div
         ref={maskGroupRef}
-        className="pointer-events-none fixed inset-0 will-change-[opacity]"
-        style={{ opacity: 0 }}
+        className="pointer-events-none fixed inset-0"
       >
         <div ref={maskFullRef} className="pointer-events-none fixed inset-0 bg-slate-950/42" />
         <div ref={maskTopRef} className="pointer-events-none fixed left-0 right-0 top-0 bg-slate-950/42 hidden" />

@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ExternalLink,
   RefreshCw,
+  RotateCcw,
 } from "lucide-react";
 import type { AppConfig } from "../types";
 import { OnboardingWizard } from "./OnboardingWizard";
@@ -146,15 +147,33 @@ export const PermissionGate: React.FC<Props> = ({ children }) => {
             </div>
 
             {!status.screen_recording && (
-              <button
-                onClick={() => handleRequest("screen_recording")}
-                className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:brightness-110 text-white text-xs font-medium shadow-sm cursor-pointer"
-              >
-                {t("obPermGrantBtn")}
-                <ExternalLink className="w-3 h-3" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  onClick={() => handleRequest("screen_recording")}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:brightness-110 text-white text-xs font-medium shadow-sm cursor-pointer"
+                >
+                  {t("obPermGrantBtn")}
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+                {status.platform === "macos" && (
+                  <button
+                    onClick={() => handleRequest("reset_screen_recording")}
+                    title={t("permResetBtn")}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-200/80 dark:bg-slate-800 hover:bg-slate-300/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    {t("permResetBtn")}
+                  </button>
+                )}
+              </div>
             )}
           </div>
+
+          {!status.screen_recording && status.platform === "macos" && (
+            <div className="rounded-xl px-3.5 py-2.5 bg-amber-50/80 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/25 text-xs text-amber-800 dark:text-amber-200/90 leading-relaxed">
+              {t("permStaleHint")}
+            </div>
+          )}
         </div>
       </div>
 

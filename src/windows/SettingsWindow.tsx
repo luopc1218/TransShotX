@@ -37,6 +37,7 @@ import {
   AppWindow,
   Globe,
   ScanText,
+  Snowflake,
 } from "lucide-react";
 import {
   AUTO_TARGET_LANGUAGE,
@@ -947,6 +948,44 @@ export const SettingsWindow: React.FC = () => {
                   </button>
                 </div>
 
+                <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <div className="p-2 rounded-xl bg-sky-50 dark:bg-sky-500/15 text-sky-600 dark:text-sky-400">
+                      <Snowflake className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                        {t("freezeScreenTitle")}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        {t("freezeScreenDesc")}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={config.freeze_screen_on_capture ?? false}
+                    onClick={() =>
+                      persistConfig({
+                        ...config,
+                        freeze_screen_on_capture: !(config.freeze_screen_on_capture ?? false),
+                      })
+                    }
+                    className={`relative w-11 h-6 rounded-full transition-colors cursor-pointer shrink-0 ${
+                      (config.freeze_screen_on_capture ?? false)
+                        ? "bg-blue-600 dark:bg-cyan-500"
+                        : "bg-slate-300 dark:bg-slate-700"
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
+                        (config.freeze_screen_on_capture ?? false) ? "translate-x-5" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
+
                 <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800 space-y-3">
                   <div className="flex items-center justify-between gap-4">
                     <div className="flex items-center gap-3">
@@ -1049,20 +1088,39 @@ export const SettingsWindow: React.FC = () => {
                       {t("check")}
                     </button>
                     {os === "macos" && (
-                      <button
-                        onClick={() =>
-                          invoke("request_system_permission", {
-                            kind: "screen_recording_settings",
-                          })
-                        }
-                        className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
-                      >
-                        {t("sysSettings")}
-                        <ExternalLink className="w-3 h-3" />
-                      </button>
+                      <>
+                        <button
+                          onClick={() =>
+                            invoke("request_system_permission", {
+                              kind: "reset_screen_recording",
+                            }).then(() => handleRefreshPermissions())
+                          }
+                          title={t("permResetBtn")}
+                          className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 dark:hover:bg-amber-500/25 text-xs text-amber-700 dark:text-amber-300 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          {t("permResetBtn")}
+                        </button>
+                        <button
+                          onClick={() =>
+                            invoke("request_system_permission", {
+                              kind: "screen_recording_settings",
+                            })
+                          }
+                          className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
+                        >
+                          {t("sysSettings")}
+                          <ExternalLink className="w-3 h-3" />
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
+                {os === "macos" && !permStatus?.all_granted && (
+                  <div className="mt-3 rounded-xl px-3 py-2 bg-amber-50/80 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/25 text-[11px] text-amber-800 dark:text-amber-200/90 leading-relaxed">
+                    {t("permStaleHint")}
+                  </div>
+                )}
               </div>
 
               {/* Network Proxy Configuration */}
