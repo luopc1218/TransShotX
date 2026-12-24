@@ -11,6 +11,111 @@ struct ToastPayload {
     seq: u64,
 }
 
+#[cfg(target_os = "windows")]
+fn synth_windows_wav(sound_name: &str) -> Vec<u8> {
+    use std::f32::consts::TAU;
+
+    const SR: u32 = 44_100;
+    let duration_ms: u32 = match sound_name {
+        "Pop" => 70,
+        "Tink" => 85,
+        "Ping" => 165,
+        "Glass" => 210,
+        "Hero" => 220,
+        "Submarine" => 210,
+        _ => 70,
+    };
+    let num_samples = (SR as usize * duration_ms as usize) / 1000;
+    let data_bytes = (num_samples * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+
+    // Standard 44-byte PCM WAV header (mono, 16-bit, 44.1 kHz)
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&SR.to_le_bytes());
+    wav.extend_from_slice(&(SR * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+
+    let mut phase1 = 0.0_f32;
+    let mut phase2 = 0.0_f32;
+    let mut phase3 = 0.0_f32;
+
+    for i in 0..num_samples {
+        let t = i as f32 / SR as f32;
+        let progress = i as f32 / num_samples as f32;
+        // Smooth 3ms attack to eliminate clicks
+        let attack = (t / 0.003).min(1.0);
+
+        let sample = match sound_name {
+            "Glass" => {
+                // Bright crystalline chime (C6 + G6 + C7 harmonics)
+                let env = attack * (-14.0 * t).exp();
+                let s = 0.50 * (TAU * 1046.5 * t).sin()
+                    + 0.32 * (TAU * 1568.0 * t).sin()
+                    + 0.18 * (TAU * 2093.0 * t).sin();
+                s * env * 0.42
+            }
+            "Tink" => {
+                // Crisp high metallic tap
+                let env = attack * (-38.0 * t).exp();
+                let s = 0.65 * (TAU * 1760.0 * t).sin() + 0.35 * (TAU * 3520.0 * t).sin();
+                s * env * 0.40
+            }
+            "Ping" => {
+                // Clean pure E6 ping with gentle tail
+                let env = attack * (-18.0 * t).exp();
+                let s = 0.80 * (TAU * 1318.5 * t).sin() + 0.20 * (TAU * 2637.0 * t).sin();
+                s * env * 0.42
+            }
+            "Hero" => {
+                // Uplifting two-note chime (C5 -> G5)
+                let split = 0.085;
+                if t < split {
+                    let env = attack * (-12.0 * t).exp();
+                    (0.75 * (TAU * 523.25 * t).sin() + 0.25 * (TAU * 1046.5 * t).sin())
+                        * env
+                        * 0.42
+                } else {
+                    let t2 = t - split;
+                    let a2 = (t2 / 0.003).min(1.0);
+                    let env = a2 * (-15.0 * t2).exp();
+                    (0.75 * (TAU * 783.99 * t2).sin() + 0.25 * (TAU * 1568.0 * t2).sin())
+                        * env
+                        * 0.45
+                }
+            }
+            "Submarine" => {
+                // Warm mellow resonant low ping (E4 + B4)
+                let env = attack * (-13.0 * t).exp();
+                let s = 0.72 * (TAU * 329.63 * t).sin() + 0.28 * (TAU * 493.88 * t).sin();
+                s * env * 0.48
+            }
+            _ => {
+                // "Pop": soft upward bubble pop (360Hz -> 780Hz)
+                let freq = 360.0 + 420.0 * progress;
+                phase1 += TAU * freq / SR as f32;
+                phase2 += TAU * (freq * 1.5) / SR as f32;
+                phase3 += TAU * (freq * 2.0) / SR as f32;
+                let env = attack * (-36.0 * t).exp();
+                (0.75 * phase1.sin() + 0.18 * phase2.sin() + 0.07 * phase3.sin()) * env * 0.50
+            }
+        };
+
+        let pcm = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+        wav.extend_from_slice(&pcm.to_le_bytes());
+    }
+
+    wav
+}
+
 /// Play a crisp native OS sound asynchronously (zero UI blocking)
 pub fn play_sound(sound_name: &str) {
     let name = sound_name.trim().to_string();
@@ -21,46 +126,66 @@ pub fn play_sound(sound_name: &str) {
     std::thread::spawn(move || {
         #[cfg(target_os = "macos")]
         {
-            let allowed = ["Pop", "Glass", "Tink", "Ping", "Hero", "Submarine"];
-            let safe = if allowed.contains(&name.as_str()) {
-                name.as_str()
+            if name == "System" {
+                #[link(name = "AppKit", kind = "framework")]
+                extern "C" {
+                    fn NSBeep();
+                }
+                unsafe {
+                    NSBeep();
+                }
             } else {
-                "Pop"
-            };
-            let path = format!("/System/Library/Sounds/{safe}.aiff");
-            let _ = Command::new("afplay").arg(&path).status();
+                let allowed = ["Pop", "Glass", "Tink", "Ping", "Hero", "Submarine"];
+                let safe = if allowed.contains(&name.as_str()) {
+                    name.as_str()
+                } else {
+                    "Pop"
+                };
+                let path = format!("/System/Library/Sounds/{safe}.aiff");
+                let _ = Command::new("afplay").arg(&path).status();
+            }
         }
 
         #[cfg(target_os = "windows")]
         {
-            #[link(name = "user32")]
-            extern "system" {
-                fn MessageBeep(u_type: u32) -> i32;
-            }
-            // Instant native Win32 sound (<0.1ms, zero PowerShell spawn):
-            // MB_OK (0x00), MB_ICONHAND (0x10), MB_ICONQUESTION (0x20),
-            // MB_ICONEXCLAMATION (0x30), MB_ICONASTERISK (0x40)
-            let code: u32 = match name.as_str() {
-                "Glass" | "Hero" => 0x00000030,
-                "Tink" | "Ping" => 0x00000000,
-                "Submarine" => 0x00000020,
-                _ => 0x00000040,
-            };
-            unsafe {
-                let _ = MessageBeep(code);
+            if name == "System" {
+                #[link(name = "user32")]
+                extern "system" {
+                    fn MessageBeep(u_type: u32) -> i32;
+                }
+                // MB_ICONASTERISK (0x40): Windows system default notification sound
+                unsafe {
+                    let _ = MessageBeep(0x00000040);
+                }
+            } else {
+                #[link(name = "winmm")]
+                extern "system" {
+                    fn PlaySoundW(
+                        psz_sound: *const u8,
+                        hmod: *mut std::ffi::c_void,
+                        fdw_sound: u32,
+                    ) -> i32;
+                }
+                // SND_SYNC (0x0000) | SND_NODEFAULT (0x0002) | SND_MEMORY (0x0004)
+                // Runs inside our background thread so UI never blocks and buffer stays valid during playback.
+                let wav = synth_windows_wav(&name);
+                unsafe {
+                    let _ = PlaySoundW(wav.as_ptr(), std::ptr::null_mut(), 0x0006);
+                }
             }
         }
 
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             let file = match name.as_str() {
+                "System" => "/usr/share/sounds/freedesktop/stereo/bell.oga",
                 "Glass" | "Hero" => "/usr/share/sounds/freedesktop/stereo/complete.oga",
                 "Tink" | "Ping" => "/usr/share/sounds/freedesktop/stereo/message.oga",
                 _ => "/usr/share/sounds/freedesktop/stereo/camera-shutter.oga",
             };
             if Command::new("paplay").arg(file).status().is_err() {
                 let _ = Command::new("canberra-gtk-play")
-                    .args(["-i", "camera-shutter"])
+                    .args(["-i", if name == "System" { "bell" } else { "camera-shutter" }])
                     .status();
             }
         }
@@ -90,6 +215,7 @@ pub fn prewarm_toast_window(app: &AppHandle) {
     .build()
     {
         let _ = win.set_ignore_cursor_events(true);
+        crate::window::disable_window_transitions(&win);
     }
 }
 
@@ -103,6 +229,7 @@ pub fn show_toast(app: &AppHandle, message: &str) {
 
     if let Some(win) = app.get_webview_window("toast") {
         let _ = win.set_ignore_cursor_events(true);
+        crate::window::disable_window_transitions(&win);
         // Position bottom-center above Dock/Taskbar on the active monitor
         if let Some(mon) = crate::window::resolve_active_monitor(app, None) {
             let sf = mon.scale_factor().max(1.0);
@@ -131,7 +258,7 @@ pub fn show_toast(app: &AppHandle, message: &str) {
                 seq,
             },
         );
-        let _ = win.show();
+        crate::window::show_window_no_activate(&win);
 
         // Auto-hide after 1.6s unless a newer toast superseded this one
         let app_clone = app.clone();

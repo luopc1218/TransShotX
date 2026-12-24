@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   ShieldCheck,
   Monitor,
@@ -45,6 +46,25 @@ export const PermissionGate: React.FC<Props> = ({ children }) => {
     invoke<AppConfig>("get_config")
       .then(setConfig)
       .catch(() => {});
+
+    let disposed = false;
+    let unlistenReset: (() => void) | null = null;
+    listen<AppConfig>("app-reset", (ev) => {
+      try {
+        localStorage.clear();
+      } catch {
+        // ignore storage errors
+      }
+      setConfig(ev.payload);
+      void refresh();
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlistenReset = fn;
+    });
+    return () => {
+      disposed = true;
+      unlistenReset?.();
+    };
   }, [refresh]);
 
   // Poll every 1.5s while waiting for user to toggle permission in System Settings

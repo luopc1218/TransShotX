@@ -38,6 +38,7 @@ import {
   Globe,
   ScanText,
   Snowflake,
+  FileText,
 } from "lucide-react";
 import {
   AUTO_TARGET_LANGUAGE,
@@ -60,7 +61,9 @@ import {
   detectOs,
   formatShortcut,
   isCloseWindowShortcut,
+  isReservedSystemShortcut,
   keyboardEventToShortcut,
+  normalizeShortcutKey,
 } from "../utils/shortcuts";
 
 import type { PermissionStatus } from "../components/PermissionGate";
@@ -110,6 +113,8 @@ export const SettingsWindow: React.FC = () => {
   const [rapidOcrStatus, setRapidOcrStatus] = useState<{ msg: string; ok: boolean } | null>(null);
   const [autostart, setAutostart] = useState(false);
   const [autostartBusy, setAutostartBusy] = useState(false);
+  const [confirmResetApp, setConfirmResetApp] = useState(false);
+  const [resettingApp, setResettingApp] = useState(false);
   const [permStatus, setPermStatus] = useState<PermissionStatus | null>(null);
   const [checkingPerm, setCheckingPerm] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -117,10 +122,51 @@ export const SettingsWindow: React.FC = () => {
   const [updatingApp, setUpdatingApp] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateDownloadProgress | null>(null);
   const [updateError, setUpdateError] = useState("");
+  const [shortcutConflicts, setShortcutConflicts] = useState<Record<string, string>>({});
+  const [shortcutNotice, setShortcutNotice] = useState<{
+    message: string;
+    overrideAction?: { targetKey: keyof ShortcutsConfig; conflictKey: keyof ShortcutsConfig; combo: string };
+  } | null>(null);
   const os = detectOs();
+
+  const shortcutLabelOf = (k: keyof ShortcutsConfig): string => {
+    switch (k) {
+      case "region_capture":
+        return t("scRegion");
+      case "fullscreen_capture":
+        return t("scFullscreen");
+      case "quick_chat":
+        return t("scQuickChat");
+      case "quick_translate":
+        return t("scQuickTranslate");
+    }
+  };
+
+  useEffect(() => {
+    invoke<Record<string, string>>("get_shortcut_conflicts")
+      .then(setShortcutConflicts)
+      .catch(() => {});
+    let unlisten: (() => void) | null = null;
+    listen<Record<string, string>>("shortcut-conflicts-updated", (e) => {
+      setShortcutConflicts(e.payload || {});
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (!recordingKey) return;
+    setShortcutNotice(null);
+    // Pause all existing OS global shortcuts while recording so pressing an existing hotkey
+    // never triggers capture/windows instead of being recorded.
+    invoke("set_shortcuts_paused", { paused: true }).catch(() => {});
+
+    const onBlur = () => {
+      setRecordingKey(null);
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
@@ -129,28 +175,60 @@ export const SettingsWindow: React.FC = () => {
         return;
       }
       if (e.key === "Backspace" || e.key === "Delete") {
+        const target = recordingKey;
         setConfig((prev) => {
           if (!prev) return prev;
-          const next = { ...prev, shortcuts: { ...prev.shortcuts, [recordingKey]: "" } };
-          void persistConfig(next);
+          const next = { ...prev, shortcuts: { ...prev.shortcuts, [target]: "" } };
+          void persistConfig(next).finally(() => setRecordingKey(null));
           return next;
         });
-        setRecordingKey(null);
         return;
       }
       const combo = keyboardEventToShortcut(e, os);
       if (combo) {
+        if (isReservedSystemShortcut(combo, os)) {
+          setShortcutNotice({
+            message: t("scReservedWarn").replace("{combo}", formatShortcut(combo, os)),
+          });
+          setRecordingKey(null);
+          return;
+        }
+        const normCombo = normalizeShortcutKey(combo);
+        const target = recordingKey;
         setConfig((prev) => {
           if (!prev) return prev;
-          const next = { ...prev, shortcuts: { ...prev.shortcuts, [recordingKey]: combo } };
-          void persistConfig(next);
+          const allKeys: (keyof ShortcutsConfig)[] = [
+            "region_capture",
+            "fullscreen_capture",
+            "quick_chat",
+            "quick_translate",
+          ];
+          const conflictKey = allKeys.find(
+            (k) => k !== target && normalizeShortcutKey(prev.shortcuts[k] || "") === normCombo
+          );
+          if (conflictKey) {
+            setShortcutNotice({
+              message: t("scDuplicateWarn")
+                .replace("{combo}", formatShortcut(combo, os))
+                .replace("{target}", shortcutLabelOf(conflictKey)),
+              overrideAction: { targetKey: target, conflictKey, combo },
+            });
+            setRecordingKey(null);
+            return prev;
+          }
+          const next = { ...prev, shortcuts: { ...prev.shortcuts, [target]: combo } };
+          void persistConfig(next).finally(() => setRecordingKey(null));
           return next;
         });
-        setRecordingKey(null);
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", onBlur);
+      invoke("set_shortcuts_paused", { paused: false }).catch(() => {});
+    };
   }, [recordingKey, os]);
 
   useEffect(() => {
@@ -167,6 +245,7 @@ export const SettingsWindow: React.FC = () => {
 
   const resetDefaultShortcuts = async () => {
     if (!config) return;
+    setShortcutNotice(null);
     try {
       const defaults = await invoke<ShortcutsConfig>("get_default_shortcuts");
       persistConfig({ ...config, shortcuts: defaults });
@@ -179,10 +258,14 @@ export const SettingsWindow: React.FC = () => {
     invoke<AppConfig>("get_config").then(setConfig);
     invoke<string>("get_app_version").then(setAppVersion).catch(() => {});
     invoke<OcrEngineOption[]>("get_available_ocr_engines").then(setOcrEngines).catch(() => {});
+    invoke<boolean>("get_autostart_enabled").then(setAutostart).catch(() => {});
+    invoke<PermissionStatus>("check_system_permissions").then(setPermStatus).catch(() => {});
 
     let disposed = false;
     let unsubProgress: (() => void) | null = null;
     let unsubUpd: (() => void) | null = null;
+    let unsubNav: (() => void) | null = null;
+
     listen<{ stage: string; message: string; done: boolean; ok: boolean }>(
       "rapidocr-install-progress",
       (ev) => {
@@ -198,15 +281,6 @@ export const SettingsWindow: React.FC = () => {
       if (disposed) u();
       else unsubUpd = u;
     });
-    return () => {
-      disposed = true;
-      unsubProgress?.();
-      unsubUpd?.();
-    };
-    invoke<boolean>("get_autostart_enabled").then(setAutostart).catch(() => {});
-    invoke<PermissionStatus>("check_system_permissions").then(setPermStatus).catch(() => {});
-
-    let unlisten: (() => void) | null = null;
     getCurrentWindow()
       .listen<string>("settings-navigate", (ev) => {
         const target = ev.payload as TabKey;
@@ -215,10 +289,22 @@ export const SettingsWindow: React.FC = () => {
         }
       })
       .then((u) => {
-        unlisten = u;
+        if (disposed) u();
+        else unsubNav = u;
       });
+
+    const onWindowFocus = () => {
+      invoke<boolean>("get_autostart_enabled").then(setAutostart).catch(() => {});
+      invoke<PermissionStatus>("check_system_permissions").then(setPermStatus).catch(() => {});
+    };
+    window.addEventListener("focus", onWindowFocus);
+
     return () => {
-      unlisten?.();
+      disposed = true;
+      unsubProgress?.();
+      unsubUpd?.();
+      unsubNav?.();
+      window.removeEventListener("focus", onWindowFocus);
     };
   }, []);
 
@@ -620,6 +706,38 @@ export const SettingsWindow: React.FC = () => {
                     persistConfig({ ...config, ui_language: val as UiLanguage })
                   }
                 />
+              </div>
+
+              {/* Theme Selector */}
+              <div className="rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-4 space-y-3 text-xs shadow-xs">
+                <h2 className="text-xs font-semibold text-blue-600 dark:text-cyan-400 uppercase tracking-wider">
+                  {t("themeSection")}
+                </h2>
+                <div className="grid grid-cols-3 gap-2.5">
+                  {[
+                    { value: "system" as ThemeMode, title: t("themeSystem"), icon: Laptop },
+                    { value: "light" as ThemeMode, title: t("themeLight"), icon: Sun },
+                    { value: "dark" as ThemeMode, title: t("themeDark"), icon: Moon },
+                  ].map((opt) => {
+                    const Icon = opt.icon;
+                    return (
+                      <button
+                        key={opt.value}
+                        onClick={() => handleThemeSwitch(opt.value)}
+                        className={`text-left px-3 py-2.5 rounded-xl border transition cursor-pointer ${
+                          currentTheme === opt.value
+                            ? "bg-blue-50 dark:bg-cyan-500/15 border-blue-400 dark:border-cyan-500/50 text-slate-900 dark:text-white"
+                            : "bg-slate-50 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700"
+                        }`}
+                      >
+                        <div className="font-medium flex items-center gap-1.5">
+                          <Icon className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400" />
+                          {opt.title}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* AI Mode Switch */}
@@ -1027,7 +1145,7 @@ export const SettingsWindow: React.FC = () => {
 
                   {(config.clipboard_sound_enabled ?? true) && (
                     <div className="flex flex-wrap gap-2 pl-11">
-                      {["Pop", "Glass", "Tink", "Ping", "Hero", "Submarine"].map((sound) => {
+                      {["System", "Pop", "Glass", "Tink", "Ping", "Hero", "Submarine"].map((sound) => {
                         const selected = (config.clipboard_sound_name || "Pop") === sound;
                         return (
                           <button
@@ -1043,7 +1161,7 @@ export const SettingsWindow: React.FC = () => {
                                 : "bg-slate-50 dark:bg-slate-950/70 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700"
                             }`}
                           >
-                            {sound}
+                            {sound === "System" ? t("soundSystemDefault") : sound}
                           </button>
                         );
                       })}
@@ -1067,11 +1185,11 @@ export const SettingsWindow: React.FC = () => {
                             <CheckCircle2 className="w-3 h-3" />
                             {t("permGranted")}
                           </span>
-                        ) : (
+                        ) : permStatus ? (
                           <span className="px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[10px] font-medium">
                             {t("permDenied")}
                           </span>
-                        )}
+                        ) : null}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                         {os === "macos" ? t("permMacDesc") : t("permOtherDesc")}
@@ -1116,7 +1234,7 @@ export const SettingsWindow: React.FC = () => {
                     )}
                   </div>
                 </div>
-                {os === "macos" && !permStatus?.all_granted && (
+                {os === "macos" && permStatus !== null && !permStatus.all_granted && (
                   <div className="mt-3 rounded-xl px-3 py-2 bg-amber-50/80 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/25 text-[11px] text-amber-800 dark:text-amber-200/90 leading-relaxed">
                     {t("permStaleHint")}
                   </div>
@@ -1350,6 +1468,89 @@ export const SettingsWindow: React.FC = () => {
                 >
                   {t("openDir")}
                 </button>
+              </div>
+
+              {/* Error Logs Directory */}
+              <div className="rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-4 flex items-center justify-between gap-4 shadow-xs">
+                <div className="flex items-center gap-3">
+                  <div className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                    <FileText className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                      {t("logDirTitle")}
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {t("logDirDesc")}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  onClick={() => invoke("open_log_dir")}
+                  className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
+                >
+                  {t("openLogDirBtn")}
+                </button>
+              </div>
+
+              {/* Reset & Initialize App */}
+              <div className="rounded-2xl bg-rose-50/50 dark:bg-rose-500/5 border border-rose-200/80 dark:border-rose-500/25 p-4 flex items-center justify-between gap-4 shadow-xs">
+                <div className="flex items-center gap-3">
+                  <div className="p-2 rounded-xl bg-rose-100/80 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400">
+                    <Trash2 className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-semibold text-rose-700 dark:text-rose-300">
+                      {t("resetAppTitle")}
+                    </div>
+                    <div className="text-xs text-rose-600/80 dark:text-rose-300/75 mt-0.5 leading-relaxed">
+                      {t("resetAppDesc")}
+                    </div>
+                  </div>
+                </div>
+                {!confirmResetApp ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetApp(true)}
+                    className="px-3 py-1.5 rounded-xl bg-rose-100 dark:bg-rose-500/15 hover:bg-rose-200/80 dark:hover:bg-rose-500/25 text-xs font-medium text-rose-700 dark:text-rose-300 cursor-pointer shrink-0 transition"
+                  >
+                    {t("resetAppBtn")}
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={resettingApp}
+                      onClick={() => setConfirmResetApp(false)}
+                      className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
+                    >
+                      {t("resetAppCancelBtn")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={resettingApp}
+                      onClick={async () => {
+                        setResettingApp(true);
+                        try {
+                          localStorage.clear();
+                        } catch {
+                          // ignore storage errors
+                        }
+                        try {
+                          applyDomTheme("system");
+                          await invoke("reset_all_data");
+                        } catch (err) {
+                          setActionError(String(err));
+                          setResettingApp(false);
+                          setConfirmResetApp(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-xs font-medium text-white cursor-pointer transition"
+                    >
+                      {t("resetAppConfirmBtn")}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -2013,41 +2214,9 @@ export const SettingsWindow: React.FC = () => {
             </div>
           )}
 
-          {/* TAB 3: THEME, SHORTCUTS & GAME MODE */}
+          {/* TAB 3: GLOBAL SHORTCUTS */}
           {tab === "shortcuts" && (
             <div className="space-y-5 max-w-2xl">
-              {/* Theme Selector */}
-              <div className="rounded-2xl bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 p-4 space-y-3 text-xs shadow-xs">
-                <h2 className="text-xs font-semibold text-blue-600 dark:text-cyan-400 uppercase tracking-wider">
-                  {t("themeSection")}
-                </h2>
-                <div className="grid grid-cols-3 gap-2.5">
-                  {[
-                    { value: "system" as ThemeMode, title: t("themeSystem"), icon: Laptop },
-                    { value: "light" as ThemeMode, title: t("themeLight"), icon: Sun },
-                    { value: "dark" as ThemeMode, title: t("themeDark"), icon: Moon },
-                  ].map((opt) => {
-                    const Icon = opt.icon;
-                    return (
-                      <button
-                        key={opt.value}
-                        onClick={() => handleThemeSwitch(opt.value)}
-                        className={`text-left px-3 py-2.5 rounded-xl border transition cursor-pointer ${
-                          currentTheme === opt.value
-                            ? "bg-blue-50 dark:bg-cyan-500/15 border-blue-400 dark:border-cyan-500/50 text-slate-900 dark:text-white"
-                            : "bg-slate-50 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700"
-                        }`}
-                      >
-                        <div className="font-medium flex items-center gap-1.5">
-                          <Icon className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400" />
-                          {opt.title}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
               <div className="rounded-2xl bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 p-4 space-y-3 shadow-xs">
                 <div className="flex items-center justify-between">
                   <h2 className="text-xs font-semibold text-blue-600 dark:text-cyan-400 uppercase tracking-wider">
@@ -2061,6 +2230,48 @@ export const SettingsWindow: React.FC = () => {
                     {t("resetDefault")}
                   </button>
                 </div>
+                {recordingKey && (
+                  <div className="rounded-lg px-3 py-1.5 bg-blue-50/80 dark:bg-cyan-500/10 border border-blue-200/80 dark:border-cyan-500/25 text-[11px] text-blue-700 dark:text-cyan-300">
+                    {t("scRecordingPausedHint")}
+                  </div>
+                )}
+                {shortcutNotice && (
+                  <div className="rounded-lg px-3 py-2 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-xs text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span className="truncate">{shortcutNotice.message}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {shortcutNotice.overrideAction && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const { targetKey, conflictKey, combo } = shortcutNotice.overrideAction!;
+                            persistConfig({
+                              ...config,
+                              shortcuts: {
+                                ...config.shortcuts,
+                                [conflictKey]: "",
+                                [targetKey]: combo,
+                              },
+                            });
+                            setShortcutNotice(null);
+                          }}
+                          className="px-2 py-0.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-medium cursor-pointer"
+                        >
+                          {t("scOverrideBtn")}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShortcutNotice(null)}
+                        className="p-0.5 rounded text-amber-700/70 dark:text-amber-300/70 hover:text-amber-900 dark:hover:text-amber-100 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <div className="grid grid-cols-2 gap-3 text-xs">
                   {[
                     { key: "region_capture" as const, label: t("scRegion"), show: true },
@@ -2072,6 +2283,7 @@ export const SettingsWindow: React.FC = () => {
                     .map((item) => {
                     const isRecording = recordingKey === item.key;
                     const value = config.shortcuts[item.key];
+                    const conflictMsg = shortcutConflicts[item.key];
                     return (
                       <div key={item.key}>
                         <label className="block text-slate-500 dark:text-slate-400 mb-1">
@@ -2090,7 +2302,9 @@ export const SettingsWindow: React.FC = () => {
                           className={`group w-full text-left rounded-lg px-3 py-2 font-mono text-xs border transition cursor-pointer flex items-center justify-between gap-2 ${
                             isRecording
                               ? "bg-blue-50 dark:bg-cyan-500/15 border-blue-500 dark:border-cyan-400 text-blue-600 dark:text-cyan-300 ring-2 ring-blue-500/20"
-                              : "bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700"
+                              : conflictMsg
+                                ? "bg-rose-50/70 dark:bg-rose-500/10 border-rose-400 dark:border-rose-500/60 text-rose-700 dark:text-rose-300"
+                                : "bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700"
                           }`}
                         >
                           <span
@@ -2113,6 +2327,7 @@ export const SettingsWindow: React.FC = () => {
                               title={t("scClear")}
                               onClick={(e) => {
                                 e.stopPropagation();
+                                setShortcutNotice(null);
                                 persistConfig({
                                   ...config,
                                   shortcuts: { ...config.shortcuts, [item.key]: "" },
@@ -2128,6 +2343,12 @@ export const SettingsWindow: React.FC = () => {
                             </span>
                           )}
                         </div>
+                        {conflictMsg && !isRecording && (
+                          <div className="mt-1 text-[11px] text-rose-600 dark:text-rose-400 flex items-center gap-1">
+                            <AlertCircle className="w-3 h-3 shrink-0" />
+                            <span>{t("scSystemConflict")}</span>
+                          </div>
+                        )}
                       </div>
                     );
                   })}

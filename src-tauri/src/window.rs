@@ -65,6 +65,89 @@ pub fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) {
     }
 }
 
+/// Disable OS window open/close zoom & fade animations so screenshot overlays and HUDs
+/// appear instantaneously at full screen with zero DWM / AppKit transition animation.
+pub fn disable_window_transitions(win: &tauri::WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "dwmapi")]
+        extern "system" {
+            fn DwmSetWindowAttribute(
+                hwnd: isize,
+                dw_attribute: u32,
+                pv_attribute: *const std::ffi::c_void,
+                cb_attribute: u32,
+            ) -> i32;
+        }
+        if let Ok(hwnd) = win.hwnd() {
+            // DWMWA_TRANSITIONS_FORCEDISABLED = 3
+            let disable: i32 = 1;
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd.0 as isize,
+                    3,
+                    (&disable as *const i32).cast(),
+                    std::mem::size_of::<i32>() as u32,
+                );
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{c_char, c_void};
+        #[link(name = "objc")]
+        extern "C" {
+            fn sel_registerName(name: *const c_char) -> *mut c_void;
+            fn objc_msgSend();
+        }
+        let win_clone = win.clone();
+        let _ = win.run_on_main_thread(move || unsafe {
+            type MsgSendIsize = unsafe extern "C" fn(*mut c_void, *mut c_void, isize);
+            let send_isize: MsgSendIsize = std::mem::transmute(objc_msgSend as *const ());
+            if let Ok(ns_win) = win_clone.ns_window() {
+                if !ns_win.is_null() {
+                    // NSWindowAnimationBehaviorNone = 2
+                    let anim_sel = sel_registerName(c"setAnimationBehavior:".as_ptr());
+                    send_isize(ns_win, anim_sel, 2);
+                }
+            }
+        });
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = win;
+    }
+}
+
+/// Show a floating HUD/toast window without stealing focus from fullscreen games or active apps.
+pub fn show_window_no_activate(win: &tauri::WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetWindowLongPtrW(hwnd: isize, n_index: i32) -> isize;
+            fn SetWindowLongPtrW(hwnd: isize, n_index: i32, dw_new_long: isize) -> isize;
+            fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+        }
+        if let Ok(hwnd) = win.hwnd() {
+            const GWL_EXSTYLE: i32 = -20;
+            const WS_EX_NOACTIVATE: isize = 0x0800_0000;
+            const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+            const SW_SHOWNOACTIVATE: i32 = 4;
+            unsafe {
+                let style = GetWindowLongPtrW(hwnd.0 as isize, GWL_EXSTYLE);
+                let desired = style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+                if desired != style {
+                    SetWindowLongPtrW(hwnd.0 as isize, GWL_EXSTYLE, desired);
+                }
+                let _ = ShowWindow(hwnd.0 as isize, SW_SHOWNOACTIVATE);
+            }
+            return;
+        }
+    }
+    let _ = win.show();
+}
+
 pub fn current_overlay_session_id() -> u64 {
     OVERLAY_SESSION_ID.load(Ordering::SeqCst)
 }
@@ -347,6 +430,7 @@ pub fn prewarm_overlay_windows(app: &AppHandle) {
         .position(log_x, log_y)
         .build()
         {
+            disable_window_transitions(&win);
             #[cfg(target_os = "macos")]
             {
                 configure_macos_overlay_window(&win, false);
@@ -493,6 +577,7 @@ pub fn show_all_overlay_windows(
         };
 
         if let Some(win) = app.get_webview_window(&label) {
+            disable_window_transitions(&win);
             // Skip redundant OS set_position/set_size when monitor geometry hasn't changed (~25ms saved)
             if bounds_cache.get(&label).copied() != Some(target_bounds) {
                 #[cfg(target_os = "macos")]
@@ -535,6 +620,7 @@ pub fn show_all_overlay_windows(
             .focused(idx == clamped_active)
             .build()
             .map_err(|e| format!("Failed to open overlay-{idx}: {e}"))?;
+            disable_window_transitions(&win);
             #[cfg(target_os = "macos")]
             {
                 let _ = win.set_position(LogicalPosition::new(m.log_x, m.log_y));
@@ -657,7 +743,6 @@ pub fn open_pin_window(
     img_width: u32,
     img_height: u32,
     auto_translate: bool,
-    no_activate: bool,
     anchor_global: Option<(f64, f64)>,
 ) -> Result<String, String> {
     let label = format!("pin-{}", &image_id[..8.min(image_id.len())]);
@@ -707,7 +792,6 @@ pub fn open_pin_window(
     sync_macos_activation_policy(app);
     let _ = win.maximize();
     let _ = win.set_focus();
-    let _ = no_activate;
     Ok(label)
 }
 
@@ -1069,8 +1153,9 @@ pub fn open_scroll_hud_window(
         }
         let _ = app.emit_to("scroll-hud", "scroll-hud-reset", ());
         set_window_capture_excluded(&win, true);
+        disable_window_transitions(&win);
         let _ = win.set_always_on_top(true);
-        let _ = win.show();
+        show_window_no_activate(&win);
         elevate_macos_window_level(&win, 1001);
         return Ok(());
     }
@@ -1104,6 +1189,7 @@ pub fn open_scroll_hud_window(
     }
 
     set_window_capture_excluded(&win, true);
+    disable_window_transitions(&win);
     elevate_macos_window_level(&win, 1001);
     Ok(())
 }

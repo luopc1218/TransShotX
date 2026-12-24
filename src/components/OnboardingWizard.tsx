@@ -19,6 +19,7 @@ import {
   ChevronRight,
   ChevronLeft,
   Keyboard,
+  Globe,
   X,
 } from "lucide-react";
 import type { AppConfig, OcrEngineOption, ThemeMode, UiLanguage } from "../types";
@@ -26,7 +27,12 @@ import type { PermissionStatus } from "./PermissionGate";
 import { useI18n, UI_LANGUAGE_OPTIONS } from "../i18n";
 import { CustomSelect } from "./CustomSelect";
 import { applyDomTheme } from "../hooks/useTheme";
-import { detectOs, formatShortcut, keyboardEventToShortcut } from "../utils/shortcuts";
+import {
+  detectOs,
+  formatShortcut,
+  isReservedSystemShortcut,
+  keyboardEventToShortcut,
+} from "../utils/shortcuts";
 
 interface Props {
   initialConfig: AppConfig;
@@ -50,11 +56,11 @@ export const OnboardingWizard: React.FC<Props> = ({
   const { t } = useI18n();
   const os = detectOs();
 
-  // Restore last onboarding step (critical on macOS where granting Screen Recording restarts the app on Step 3)
-  const [step, setStep] = useState<0 | 1 | 2>(() => {
+  // Restore last onboarding step (critical on macOS where granting Screen Recording restarts the app on the final step)
+  const [step, setStep] = useState<0 | 1 | 2 | 3>(() => {
     try {
       const saved = Number(localStorage.getItem(ONBOARDING_STEP_KEY));
-      if (saved === 1 || saved === 2) return saved;
+      if (saved === 1 || saved === 2 || saved === 3) return saved;
     } catch {
       // ignore storage errors
     }
@@ -89,6 +95,8 @@ export const OnboardingWizard: React.FC<Props> = ({
 
   useEffect(() => {
     if (!recordingShortcut) return;
+    invoke("set_shortcuts_paused", { paused: true }).catch(() => {});
+    const onBlur = () => setRecordingShortcut(false);
     const onKeyDown = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
@@ -103,12 +111,21 @@ export const OnboardingWizard: React.FC<Props> = ({
       }
       const combo = keyboardEventToShortcut(e, os);
       if (combo) {
+        if (isReservedSystemShortcut(combo, os)) {
+          setRecordingShortcut(false);
+          return;
+        }
         setRegionShortcut(combo);
         setRecordingShortcut(false);
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", onBlur);
+      invoke("set_shortcuts_paused", { paused: false }).catch(() => {});
+    };
   }, [recordingShortcut, os]);
 
   useEffect(() => {
@@ -186,7 +203,7 @@ export const OnboardingWizard: React.FC<Props> = ({
     }
   };
 
-  const steps = [t("obStepOverview"), t("obStepPrefs"), t("obStepPerm")];
+  const steps = [t("obStepLang"), t("obStepOverview"), t("obStepPrefs"), t("obStepPerm")];
 
   return (
     <div className="w-screen h-screen bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col select-none overflow-hidden">
@@ -200,7 +217,7 @@ export const OnboardingWizard: React.FC<Props> = ({
               <React.Fragment key={label}>
                 <button
                   type="button"
-                  onClick={() => setStep(idx as 0 | 1 | 2)}
+                  onClick={() => setStep(idx as 0 | 1 | 2 | 3)}
                   className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium transition cursor-pointer ${
                     active
                       ? "bg-blue-50 dark:bg-cyan-500/15 text-blue-600 dark:text-cyan-300"
@@ -230,21 +247,78 @@ export const OnboardingWizard: React.FC<Props> = ({
           })}
         </div>
 
-        <CustomSelect
-          className="w-[152px] shrink-0"
-          size="sm"
-          menuAlign="right"
-          value={uiLang}
-          options={UI_LANGUAGE_OPTIONS}
-          onChange={handleLanguageChange}
-        />
+        {step > 0 && (
+          <CustomSelect
+            className="w-[152px] shrink-0"
+            size="sm"
+            menuAlign="right"
+            value={uiLang}
+            options={UI_LANGUAGE_OPTIONS}
+            onChange={handleLanguageChange}
+          />
+        )}
       </div>
 
       {/* Main Content Area (Full-bleed, no nested modal card) */}
       <div className="flex-1 overflow-y-auto flex items-center justify-center px-10 py-6">
         <div className="w-full max-w-2xl">
-          {/* STEP 0: WELCOME & FEATURE OVERVIEW */}
+          {/* STEP 0: LANGUAGE SELECTION */}
           {step === 0 && (
+            <div className="space-y-6">
+              <div className="flex items-center gap-4">
+                <img
+                  src="/app-icon.png"
+                  alt="TransShotX"
+                  className="w-12 h-12 object-contain shrink-0"
+                />
+                <div>
+                  <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+                    {t("obLangTitle")}
+                  </h1>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {t("obLangSubtitle")}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                {UI_LANGUAGE_OPTIONS.map((opt) => {
+                  const selected = uiLang === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => handleLanguageChange(opt.value)}
+                      className={`rounded-2xl p-4 border text-left flex items-center justify-between gap-3 transition cursor-pointer ${
+                        selected
+                          ? "bg-blue-50/90 dark:bg-cyan-500/15 border-blue-500 dark:border-cyan-400 text-slate-900 dark:text-white ring-2 ring-blue-500/20"
+                          : "bg-slate-50/90 dark:bg-slate-950/60 border-slate-200/80 dark:border-slate-800/80 text-slate-700 dark:text-slate-200 hover:border-blue-300 dark:hover:border-cyan-500/40"
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div
+                          className={`p-2 rounded-xl shrink-0 ${
+                            selected
+                              ? "bg-blue-100 dark:bg-cyan-500/20 text-blue-600 dark:text-cyan-300"
+                              : "bg-slate-200/70 dark:bg-slate-800 text-slate-500 dark:text-slate-400"
+                          }`}
+                        >
+                          <Globe className="w-4 h-4" />
+                        </div>
+                        <span className="text-sm font-semibold truncate">{opt.label}</span>
+                      </div>
+                      {selected && (
+                        <CheckCircle2 className="w-4 h-4 text-blue-600 dark:text-cyan-400 shrink-0" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* STEP 1: WELCOME & FEATURE OVERVIEW */}
+          {step === 1 && (
             <div className="space-y-6">
               <div className="flex items-center gap-4">
                 <img
@@ -313,8 +387,8 @@ export const OnboardingWizard: React.FC<Props> = ({
             </div>
           )}
 
-          {/* STEP 1: PREFERENCES SETUP */}
-          {step === 1 && (
+          {/* STEP 2: PREFERENCES SETUP */}
+          {step === 2 && (
             <div className="space-y-4">
               <div>
                 <h2 className="text-base font-bold text-slate-900 dark:text-white">
@@ -545,8 +619,8 @@ export const OnboardingWizard: React.FC<Props> = ({
             </div>
           )}
 
-          {/* STEP 2: SYSTEM PERMISSIONS & READY */}
-          {step === 2 && (
+          {/* STEP 3: SYSTEM PERMISSIONS & READY */}
+          {step === 3 && (
             <div className="space-y-5">
               <div>
                 <h2 className="text-base font-bold text-slate-900 dark:text-white">
@@ -696,7 +770,7 @@ export const OnboardingWizard: React.FC<Props> = ({
           {step > 0 && (
             <button
               type="button"
-              onClick={() => setStep((s) => (s - 1) as 0 | 1 | 2)}
+              onClick={() => setStep((s) => (s - 1) as 0 | 1 | 2 | 3)}
               className="flex items-center gap-1 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 transition cursor-pointer"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
@@ -704,15 +778,15 @@ export const OnboardingWizard: React.FC<Props> = ({
             </button>
           )}
 
-          {step < 2 ? (
+          {step < 3 ? (
             <button
               type="button"
               onClick={() => {
-                if (step === 1) {
+                if (step === 2) {
                   void persistDraft();
                   void invoke("set_autostart_enabled", { enabled: autostart }).catch(() => {});
                 }
-                setStep((s) => (s + 1) as 0 | 1 | 2);
+                setStep((s) => (s + 1) as 0 | 1 | 2 | 3);
               }}
               className="flex items-center gap-1 px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:brightness-110 text-white text-xs font-medium shadow-sm transition cursor-pointer"
             >

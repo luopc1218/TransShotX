@@ -87,6 +87,85 @@ export function keyboardEventToShortcut(e: KeyboardEvent, os: OsKind = detectOs(
 }
 
 /**
+ * Normalize a shortcut string into a canonical key for reliable cross-alias duplicate & conflict checks.
+ * E.g. "Cmd+Option+a" and "Super+Alt+A" both normalize to "Super+Alt+A".
+ */
+export function normalizeShortcutKey(raw: string): string {
+  if (!raw || !raw.trim()) return "";
+  let hasSuper = false;
+  let hasCtrl = false;
+  let hasAlt = false;
+  let hasShift = false;
+  let mainKey = "";
+
+  for (const part of raw.split("+")) {
+    const t = part.trim();
+    if (!t) continue;
+    const lower = t.toLowerCase();
+    if (["cmd", "command", "super", "meta", "win", "windows", "⌘"].includes(lower)) {
+      hasSuper = true;
+    } else if (["ctrl", "control", "⌃"].includes(lower)) {
+      hasCtrl = true;
+    } else if (["alt", "option", "opt", "⌥"].includes(lower)) {
+      hasAlt = true;
+    } else if (["shift", "⇧"].includes(lower)) {
+      hasShift = true;
+    } else {
+      mainKey = t.length === 1 ? t.toUpperCase() : t.toUpperCase();
+    }
+  }
+
+  if (!mainKey) return "";
+  const parts: string[] = [];
+  if (hasSuper) parts.push("Super");
+  if (hasCtrl) parts.push("Control");
+  if (hasAlt) parts.push("Alt");
+  if (hasShift) parts.push("Shift");
+  parts.push(mainKey);
+  return parts.join("+");
+}
+
+const RESERVED_MAC_SHORTCUTS = new Set([
+  "Super+C",
+  "Super+V",
+  "Super+X",
+  "Super+Z",
+  "Super+A",
+  "Super+S",
+  "Super+Q",
+  "Super+W",
+  "Super+H",
+  "Super+M",
+  "Super+TAB",
+  "Super+SPACE",
+]);
+
+const RESERVED_WIN_LINUX_SHORTCUTS = new Set([
+  "Control+C",
+  "Control+V",
+  "Control+X",
+  "Control+Z",
+  "Control+A",
+  "Control+S",
+  "Alt+F4",
+  "Alt+TAB",
+  "Super+L",
+  "Super+D",
+]);
+
+/**
+ * Returns true if the shortcut is a critical OS-reserved combo (copy/paste/quit/switch)
+ * that should not be hijacked as a global hotkey.
+ */
+export function isReservedSystemShortcut(raw: string, os: OsKind = detectOs()): boolean {
+  const key = normalizeShortcutKey(raw);
+  if (!key) return false;
+  return os === "macos"
+    ? RESERVED_MAC_SHORTCUTS.has(key)
+    : RESERVED_WIN_LINUX_SHORTCUTS.has(key);
+}
+
+/**
  * Matches standard OS close-window shortcut: Cmd+W on macOS, Ctrl+W on Windows/Linux.
  */
 export function isCloseWindowShortcut(e: KeyboardEvent): boolean {

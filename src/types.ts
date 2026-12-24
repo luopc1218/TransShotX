@@ -81,15 +81,6 @@ export type ThemeMode = "system" | "light" | "dark";
 
 export type UiLanguage = "system" | "zh-CN" | "en" | "ja";
 
-export interface CaptureRegion {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  display_x: number;
-  display_y: number;
-}
-
 export interface OcrEngineOption {
   id: string;
   name: string;
@@ -114,7 +105,6 @@ export interface AppConfig {
   clipboard_notify: boolean;
   clipboard_sound_enabled: boolean;
   clipboard_sound_name: string;
-  show_in_dock?: boolean;
   show_in_tray?: boolean;
   save_dir?: string;
   ui_language?: UiLanguage;
@@ -128,10 +118,7 @@ export interface AppConfig {
   theme: ThemeMode;
   shortcuts: ShortcutsConfig;
   clipboard_policy: ClipboardPolicy;
-  auto_translate_on_pin: boolean;
-  game_mode_no_activate: boolean;
   auto_read_clipboard_in_quick_translate: boolean;
-  last_region: CaptureRegion | null;
 }
 
 export interface GlobalRect {

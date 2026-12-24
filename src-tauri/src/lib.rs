@@ -3,6 +3,7 @@ mod capture;
 mod clipboard;
 mod config;
 mod feedback;
+mod logger;
 mod ocr;
 mod permissions;
 mod scroll_capture;
@@ -24,6 +25,7 @@ use config::{
 };
 use permissions::PermissionStatus;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -50,6 +52,8 @@ pub struct AppState {
     pub overlay_active: Arc<AtomicBool>,
     pub ocr_popup_payload: Mutex<Option<OcrPopupPayload>>,
     pub scroll_capture: scroll_capture::ScrollCaptureState,
+    pub shortcuts_paused: AtomicBool,
+    pub shortcut_conflicts: Mutex<HashMap<String, String>>,
 }
 
 #[cfg(target_os = "macos")]
@@ -328,61 +332,131 @@ fn trigger_fullscreen_capture(app: &AppHandle) -> Result<(), String> {
 /// Normalize OS-specific modifier aliases (Cmd/Option/Win/Windows/Ctrl) into
 /// canonical tokens understood by `tauri-plugin-global-shortcut` across macOS, Windows, and Linux.
 fn normalize_shortcut(raw: &str) -> String {
-    raw.split('+')
-        .map(|part| {
-            let trimmed = part.trim();
-            match trimmed.to_ascii_lowercase().as_str() {
-                "cmd" | "command" | "⌘" | "win" | "windows" | "meta" | "super" => "Super".to_string(),
-                "option" | "opt" | "⌥" | "alt" => "Alt".to_string(),
-                "ctrl" | "control" | "⌃" => "Control".to_string(),
-                "shift" | "⇧" => "Shift".to_string(),
-                "cmdorctrl" | "commandorcontrol" => "CommandOrControl".to_string(),
-                _ => trimmed.to_string(),
+    let mut has_super = false;
+    let mut has_ctrl = false;
+    let mut has_alt = false;
+    let mut has_shift = false;
+    let mut has_cmd_or_ctrl = false;
+    let mut main_key: Option<String> = None;
+
+    for part in raw.split('+') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match trimmed.to_ascii_lowercase().as_str() {
+            "cmd" | "command" | "⌘" | "win" | "windows" | "meta" | "super" => has_super = true,
+            "option" | "opt" | "⌥" | "alt" => has_alt = true,
+            "ctrl" | "control" | "⌃" => has_ctrl = true,
+            "shift" | "⇧" => has_shift = true,
+            "cmdorctrl" | "commandorcontrol" => has_cmd_or_ctrl = true,
+            _ => {
+                main_key = Some(if trimmed.len() == 1 {
+                    trimmed.to_ascii_uppercase()
+                } else {
+                    trimmed.to_string()
+                });
             }
-        })
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join("+")
+        }
+    }
+
+    let Some(key) = main_key else {
+        return String::new();
+    };
+    let mut tokens: Vec<&str> = Vec::with_capacity(5);
+    if has_cmd_or_ctrl {
+        tokens.push("CommandOrControl");
+    }
+    if has_super {
+        tokens.push("Super");
+    }
+    if has_ctrl {
+        tokens.push("Control");
+    }
+    if has_alt {
+        tokens.push("Alt");
+    }
+    if has_shift {
+        tokens.push("Shift");
+    }
+    tokens.push(&key);
+    tokens.join("+")
 }
 
-fn register_shortcuts(app: &AppHandle, cfg: &AppConfig) {
+fn register_shortcuts(app: &AppHandle, cfg: &AppConfig) -> HashMap<String, String> {
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
 
-    let reg = |accel: &str, action: &'static str| {
+    let state = app.state::<AppState>();
+    if state.shortcuts_paused.load(Ordering::SeqCst) {
+        return HashMap::new();
+    }
+
+    let mut conflicts: HashMap<String, String> = HashMap::new();
+    let mut seen: HashMap<String, &'static str> = HashMap::new();
+
+    let mut reg = |field_key: &'static str, accel: &str, action: &'static str| {
         let normalized = normalize_shortcut(accel);
         if normalized.is_empty() {
             return;
         }
+        let canonical = normalized.to_ascii_lowercase();
+        if let Some(prev_key) = seen.get(&canonical) {
+            conflicts.insert(
+                field_key.to_string(),
+                format!("duplicate:{prev_key}"),
+            );
+            return;
+        }
+        seen.insert(canonical, field_key);
+
         let app_handle = app.clone();
-        let _ = gs.on_shortcut(normalized.as_str(), move |_app, _shortcut, event| {
+        if let Err(err) = gs.on_shortcut(normalized.as_str(), move |_app, _shortcut, event| {
             if event.state == ShortcutState::Pressed {
                 let h = app_handle.clone();
                 tauri::async_runtime::spawn_blocking(move || match action {
                     "region" => {
-                        let _ = trigger_region_capture(&h);
+                        if let Err(e) = trigger_region_capture(&h) {
+                            logger::log_error("capture.region", &e);
+                        }
                     }
                     "fullscreen" => {
-                        let _ = trigger_fullscreen_capture(&h);
+                        if let Err(e) = trigger_fullscreen_capture(&h) {
+                            logger::log_error("capture.fullscreen", &e);
+                        }
                     }
                     "quick_chat" => {
-                        let _ = window::toggle_quick_chat_window(&h);
+                        if let Err(e) = window::toggle_quick_chat_window(&h) {
+                            logger::log_error("window.quick_chat", &e);
+                        }
                     }
                     "quick_translate" => {
-                        let _ = window::toggle_quick_translate_window(&h);
+                        if let Err(e) = window::toggle_quick_translate_window(&h) {
+                            logger::log_error("window.quick_translate", &e);
+                        }
                     }
                     _ => {}
                 });
             }
-        });
+        }) {
+            logger::log_warn(
+                "shortcut.register",
+                &format!("failed to register {field_key} ({normalized}): {err}"),
+            );
+            conflicts.insert(field_key.to_string(), format!("system:{err}"));
+        }
     };
 
-    reg(&cfg.shortcuts.region_capture, "region");
-    reg(&cfg.shortcuts.fullscreen_capture, "fullscreen");
+    reg("region_capture", &cfg.shortcuts.region_capture, "region");
+    reg("fullscreen_capture", &cfg.shortcuts.fullscreen_capture, "fullscreen");
     if cfg.ai_enabled {
-        reg(&cfg.shortcuts.quick_chat, "quick_chat");
-        reg(&cfg.shortcuts.quick_translate, "quick_translate");
+        reg("quick_chat", &cfg.shortcuts.quick_chat, "quick_chat");
+        reg("quick_translate", &cfg.shortcuts.quick_translate, "quick_translate");
     }
+
+    *state.shortcut_conflicts.lock() = conflicts.clone();
+    let _ = app.emit("shortcut-conflicts-updated", &conflicts);
+    conflicts
 }
 
 fn resolve_tray_locale(ui_language: &str) -> &'static str {
@@ -583,6 +657,23 @@ fn open_config_dir() -> Result<(), String> {
         .parent()
         .ok_or_else(|| "无法定位配置目录".to_string())?;
     open_folder_in_os(dir)
+}
+
+#[tauri::command]
+fn open_log_dir() -> Result<(), String> {
+    let dir = logger::log_dir();
+    let _ = fs::create_dir_all(&dir);
+    // Ensure log file exists so users always see a concrete file inside the folder
+    let log_path = logger::log_file_path();
+    if !log_path.exists() {
+        logger::log_info("app", "Log file initialized");
+    }
+    open_folder_in_os(&dir)
+}
+
+#[tauri::command]
+fn write_frontend_error_log(scope: String, message: String) {
+    logger::log_error(&format!("frontend.{scope}"), &message);
 }
 
 #[tauri::command]
@@ -931,6 +1022,22 @@ fn get_default_shortcuts() -> ShortcutsConfig {
 }
 
 #[tauri::command]
+fn set_shortcuts_paused(app: AppHandle, state: State<AppState>, paused: bool) {
+    state.shortcuts_paused.store(paused, Ordering::SeqCst);
+    if paused {
+        let _ = app.global_shortcut().unregister_all();
+    } else {
+        let cfg = state.config.lock().clone();
+        register_shortcuts(&app, &cfg);
+    }
+}
+
+#[tauri::command]
+fn get_shortcut_conflicts(state: State<AppState>) -> HashMap<String, String> {
+    state.shortcut_conflicts.lock().clone()
+}
+
+#[tauri::command]
 fn get_available_ocr_engines() -> Vec<ocr::OcrEngineOption> {
     ocr::list_available_engines()
 }
@@ -971,13 +1078,46 @@ fn apply_visibility_preferences(app: &AppHandle, show_in_tray: bool) {
 #[tauri::command]
 fn update_config(app: AppHandle, state: State<AppState>, config: AppConfig) -> Result<(), String> {
     save_config(&config)?;
+    *state.config.lock() = config.clone();
     register_shortcuts(&app, &config);
     apply_theme_to_windows(&app, &config.theme);
     sync_tray_menu(&app, config.ai_enabled, &config.ui_language);
     apply_visibility_preferences(&app, config.show_in_tray);
     let _ = app.emit("config-updated", &config);
-    *state.config.lock() = config;
     Ok(())
+}
+
+#[tauri::command]
+fn reset_all_data(app: AppHandle, state: State<AppState>) -> Result<AppConfig, String> {
+    let default_cfg = AppConfig::default();
+    let cfg_path = config::config_path();
+    let _ = fs::remove_file(&cfg_path);
+    save_config(&default_cfg)?;
+
+    let _ = app.autolaunch().disable();
+
+    *state.config.lock() = default_cfg.clone();
+    state.capture.clear_captured_screens();
+    state.capture.pinned_images.lock().clear();
+    *state.ocr_popup_payload.lock() = None;
+    state.shortcuts_paused.store(false, Ordering::SeqCst);
+
+    // Close or hide secondary feature windows so the user returns cleanly to first-launch onboarding
+    for (label, win) in app.webview_windows() {
+        if label.starts_with("pin-") || label.starts_with("sticky-") {
+            let _ = win.destroy();
+        } else if label == "quick-translate" || label == "quick-chat" || label == "ocr-result" {
+            let _ = win.hide();
+        }
+    }
+
+    register_shortcuts(&app, &default_cfg);
+    apply_theme_to_windows(&app, &default_cfg.theme);
+    sync_tray_menu(&app, default_cfg.ai_enabled, &default_cfg.ui_language);
+    apply_visibility_preferences(&app, default_cfg.show_in_tray);
+    let _ = app.emit("config-updated", &default_cfg);
+    let _ = app.emit("app-reset", &default_cfg);
+    Ok(default_cfg)
 }
 
 #[tauri::command]
@@ -1187,7 +1327,6 @@ async fn finish_scroll_capture(app: AppHandle, action: String) -> Result<(), Str
         let Some(rgba) = state.scroll_capture.stop_and_take() else {
             return Err("未采集到滚动截图画面".into());
         };
-        let cfg = state.config.lock().clone();
 
         match action.as_str() {
             "copy_only" => {
@@ -1206,7 +1345,6 @@ async fn finish_scroll_capture(app: AppHandle, action: String) -> Result<(), Str
                     pinned.width,
                     pinned.height,
                     true,
-                    cfg.game_mode_no_activate,
                     None,
                 )?;
             }
@@ -1320,7 +1458,6 @@ async fn complete_region_capture(
                     pinned.width,
                     pinned.height,
                     true,
-                    cfg.game_mode_no_activate,
                     Some((gx + gw / 2.0, gy + gh / 2.0)),
                 )?;
             }
@@ -1459,15 +1596,6 @@ async fn read_text_from_clipboard() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(clipboard::read_text)
         .await
         .map_err(|e| format!("Task join error: {e}"))?
-}
-
-#[tauri::command]
-fn set_window_click_through(app: AppHandle, label: String, ignore: bool) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window(&label) {
-        win.set_ignore_cursor_events(ignore)
-            .map_err(|e| format!("Failed to set click-through: {e}"))?;
-    }
-    Ok(())
 }
 
 #[tauri::command]
@@ -1826,6 +1954,16 @@ fn setup_tray(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    logger::install_panic_hook();
+    logger::log_info(
+        "app.startup",
+        &format!(
+            "TransShotX v{} starting on {} ({})",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ),
+    );
     let initial_config = load_config();
     let app_state = AppState {
         config: Mutex::new(initial_config.clone()),
@@ -1833,9 +1971,14 @@ pub fn run() {
         overlay_active: Arc::new(AtomicBool::new(false)),
         ocr_popup_payload: Mutex::new(None),
         scroll_capture: scroll_capture::ScrollCaptureState::default(),
+        shortcuts_paused: AtomicBool::new(false),
+        shortcut_conflicts: Mutex::new(HashMap::new()),
     };
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            let _ = window::open_settings_window(app);
+        }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
@@ -1871,6 +2014,15 @@ pub fn run() {
                 || label == "quick-chat"
                 || label == "ocr-result"
             {
+                if label == "settings" {
+                    if let WindowEvent::Focused(false) | WindowEvent::CloseRequested { .. } = event {
+                        let state = win.state::<AppState>();
+                        if state.shortcuts_paused.swap(false, Ordering::SeqCst) {
+                            let cfg = state.config.lock().clone();
+                            register_shortcuts(win.app_handle(), &cfg);
+                        }
+                    }
+                }
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = win.hide();
@@ -1894,6 +2046,8 @@ pub fn run() {
             get_autostart_enabled,
             set_autostart_enabled,
             open_config_dir,
+            open_log_dir,
+            write_frontend_error_log,
             open_save_dir,
             pick_save_dir,
             check_for_updates,
@@ -1901,11 +2055,14 @@ pub fn run() {
             check_system_permissions,
             request_system_permission,
             get_default_shortcuts,
+            set_shortcuts_paused,
+            get_shortcut_conflicts,
             get_available_ocr_engines,
             install_rapidocr,
             uninstall_rapidocr,
             get_config,
             update_config,
+            reset_all_data,
             fetch_ai_models,
             test_ai_profile,
             start_region_capture,
@@ -1934,7 +2091,6 @@ pub fn run() {
             save_base64_image,
             copy_text_to_clipboard,
             read_text_from_clipboard,
-            set_window_click_through,
             start_ai_stream,
             ai_edit_image,
             ai_translate_image_inplace,

@@ -196,16 +196,6 @@ pub enum ClipboardPolicy {
     AutoTranslation,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CaptureRegion {
-    pub x: u32,
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
-    pub display_x: i32,
-    pub display_y: i32,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeMode {
@@ -252,8 +242,6 @@ pub struct AppConfig {
     #[serde(default = "default_sound_name")]
     pub clipboard_sound_name: String,
     #[serde(default = "default_true")]
-    pub show_in_dock: bool,
-    #[serde(default = "default_true")]
     pub show_in_tray: bool,
     #[serde(default)]
     pub save_dir: String,
@@ -276,10 +264,8 @@ pub struct AppConfig {
     pub theme: ThemeMode,
     pub shortcuts: ShortcutsConfig,
     pub clipboard_policy: ClipboardPolicy,
-    pub auto_translate_on_pin: bool,
-    pub game_mode_no_activate: bool,
+    #[serde(default)]
     pub auto_read_clipboard_in_quick_translate: bool,
-    pub last_region: Option<CaptureRegion>,
 }
 
 impl Default for AppConfig {
@@ -292,7 +278,6 @@ impl Default for AppConfig {
             clipboard_notify: true,
             clipboard_sound_enabled: true,
             clipboard_sound_name: default_sound_name(),
-            show_in_dock: true,
             show_in_tray: true,
             save_dir: String::new(),
             ui_language: default_ui_language(),
@@ -308,10 +293,7 @@ impl Default for AppConfig {
             theme: ThemeMode::System,
             shortcuts: ShortcutsConfig::default(),
             clipboard_policy: ClipboardPolicy::Manual,
-            auto_translate_on_pin: true,
-            game_mode_no_activate: true,
             auto_read_clipboard_in_quick_translate: false,
-            last_region: None,
         }
     }
 }
@@ -425,6 +407,12 @@ pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
     }
     let json = serde_json::to_string_pretty(cfg)
         .map_err(|e| format!("Failed to serialize config: {e}"))?;
-    fs::write(&path, json).map_err(|e| format!("Failed to write config: {e}"))?;
+    // Atomic write via temp file + rename so crashes/power-loss never corrupt config.json
+    let tmp_path = path.with_extension("json.tmp");
+    fs::write(&tmp_path, &json).map_err(|e| format!("Failed to write temp config: {e}"))?;
+    if fs::rename(&tmp_path, &path).is_err() {
+        fs::write(&path, &json).map_err(|e| format!("Failed to write config: {e}"))?;
+        let _ = fs::remove_file(&tmp_path);
+    }
     Ok(())
 }
