@@ -118,14 +118,17 @@ jobs:
             const pushSec = (title, arr) => {
               if (arr.length) sections.push(`### ${title}\n` + arr.map((x) => `- ${x}`).join("\n"));
             };
-            pushSec("✨ 新增功能", buckets.feat);
-            pushSec("⚡ 性能优化", buckets.perf);
-            pushSec("🐛 问题修复", buckets.fix);
-            pushSec("📝 其他改进", buckets.other);
+            pushSec("✨ New Features", buckets.feat);
+            pushSec("⚡ Performance", buckets.perf);
+            pushSec("🐛 Bug Fixes", buckets.fix);
+            pushSec("📝 Other Changes", buckets.other);
             if (prevTag && curTag) {
-              sections.push(`**完整变更对比**：https://github.com/luopc1218/TransShotX/compare/${prevTag}...${curTag}`);
+              sections.push(`**Full Changelog**: https://github.com/luopc1218/TransShotX/compare/${prevTag}...${curTag}`);
             }
-            sections.push("> **macOS 首次安装提示「已损坏」解决方法**：拖入 Applications 后在终端执行 `xattr -cr /Applications/TransShotX.app` 即可正常打开。");
+            sections.push(
+              "> **macOS First-Launch Gatekeeper Fix**: After dragging to `Applications`, run `xattr -cr /Applications/TransShotX.app` in Terminal.\n" +
+              "> **macOS 首次安装提示「已损坏」解决方法**：拖入 Applications 后在终端执行 `xattr -cr /Applications/TransShotX.app` 即可正常打开。"
+            );
             const body = sections.join("\n\n");
             const delim = "RELEASE_NOTES_EOF";
             fs.appendFileSync(process.env.GITHUB_ENV, `RELEASE_NOTES<<${delim}\n${body}\n${delim}\n`);
