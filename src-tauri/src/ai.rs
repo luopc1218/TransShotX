@@ -45,6 +45,31 @@ struct StreamErrorEvent {
     error: String,
 }
 
+/// Drain complete `\n`-delimited lines from a raw byte buffer so multi-byte UTF-8 characters
+/// (CJK / Emoji) split across TCP chunks are NEVER corrupted into U+FFFD replacement chars.
+fn drain_sse_lines(buf: &mut Vec<u8>) -> Vec<String> {
+    let mut lines = Vec::new();
+    while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+        let raw: Vec<u8> = buf.drain(..=pos).collect();
+        let line = String::from_utf8_lossy(&raw).trim().to_string();
+        lines.push(line);
+    }
+    lines
+}
+
+fn flush_remaining_sse_line(buf: &mut Vec<u8>) -> Option<String> {
+    if buf.is_empty() {
+        return None;
+    }
+    let raw = std::mem::take(buf);
+    let line = String::from_utf8_lossy(&raw).trim().to_string();
+    if line.is_empty() {
+        None
+    } else {
+        Some(line)
+    }
+}
+
 fn normalize_gemini_base(base_url: &str) -> String {
     let trimmed = base_url.trim().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -894,29 +919,35 @@ async fn stream_openai(
     }
 
     let mut stream = resp.bytes_stream();
-    let mut buffer = String::new();
+    let mut buf: Vec<u8> = Vec::with_capacity(4096);
+
+    let handle_line = |line: &str| -> bool {
+        if !line.starts_with("data:") {
+            return false;
+        }
+        let data = line.trim_start_matches("data:").trim();
+        if data == "[DONE]" {
+            return true;
+        }
+        if let Ok(v) = serde_json::from_str::<Value>(data) {
+            if let Some(delta) = v["choices"][0]["delta"]["content"].as_str() {
+                emit_delta(app, &req.window_label, &req.request_id, delta.to_string());
+            }
+        }
+        false
+    };
 
     while let Some(chunk) = stream.next().await {
         let bytes = chunk.map_err(|e| format!("流式读取中断: {e}"))?;
-        buffer.push_str(&String::from_utf8_lossy(&bytes));
-
-        while let Some(idx) = buffer.find('\n') {
-            let line = buffer[..idx].trim().to_string();
-            buffer = buffer[idx + 1..].to_string();
-
-            if !line.starts_with("data:") {
-                continue;
-            }
-            let data = line.trim_start_matches("data:").trim();
-            if data == "[DONE]" {
+        buf.extend_from_slice(&bytes);
+        for line in drain_sse_lines(&mut buf) {
+            if handle_line(&line) {
                 return Ok(());
             }
-            if let Ok(v) = serde_json::from_str::<Value>(data) {
-                if let Some(delta) = v["choices"][0]["delta"]["content"].as_str() {
-                    emit_delta(app, &req.window_label, &req.request_id, delta.to_string());
-                }
-            }
         }
+    }
+    if let Some(line) = flush_remaining_sse_line(&mut buf) {
+        let _ = handle_line(&line);
     }
 
     Ok(())
@@ -1047,33 +1078,36 @@ async fn stream_gemini(
     }
 
     let mut stream = resp.bytes_stream();
-    let mut buffer = String::new();
+    let mut buf: Vec<u8> = Vec::with_capacity(4096);
 
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| format!("流式读取中断: {e}"))?;
-        buffer.push_str(&String::from_utf8_lossy(&bytes));
-
-        while let Some(idx) = buffer.find('\n') {
-            let line = buffer[..idx].trim().to_string();
-            buffer = buffer[idx + 1..].to_string();
-
-            if !line.starts_with("data:") {
-                continue;
-            }
-            let data = line.trim_start_matches("data:").trim();
-            if let Ok(v) = serde_json::from_str::<Value>(data) {
-                if let Some(parts) = v["candidates"][0]["content"]["parts"].as_array() {
-                    for p in parts {
-                        if p["thought"].as_bool() == Some(true) {
-                            continue;
-                        }
-                        if let Some(t) = p["text"].as_str() {
-                            emit_delta(app, &req.window_label, &req.request_id, t.to_string());
-                        }
+    let handle_line = |line: &str| {
+        if !line.starts_with("data:") {
+            return;
+        }
+        let data = line.trim_start_matches("data:").trim();
+        if let Ok(v) = serde_json::from_str::<Value>(data) {
+            if let Some(parts) = v["candidates"][0]["content"]["parts"].as_array() {
+                for p in parts {
+                    if p["thought"].as_bool() == Some(true) {
+                        continue;
+                    }
+                    if let Some(t) = p["text"].as_str() {
+                        emit_delta(app, &req.window_label, &req.request_id, t.to_string());
                     }
                 }
             }
         }
+    };
+
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|e| format!("流式读取中断: {e}"))?;
+        buf.extend_from_slice(&bytes);
+        for line in drain_sse_lines(&mut buf) {
+            handle_line(&line);
+        }
+    }
+    if let Some(line) = flush_remaining_sse_line(&mut buf) {
+        handle_line(&line);
     }
 
     Ok(())
@@ -1200,28 +1234,31 @@ async fn stream_anthropic(
     }
 
     let mut stream = resp.bytes_stream();
-    let mut buffer = String::new();
+    let mut buf: Vec<u8> = Vec::with_capacity(4096);
 
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| format!("流式读取中断: {e}"))?;
-        buffer.push_str(&String::from_utf8_lossy(&bytes));
-
-        while let Some(idx) = buffer.find('\n') {
-            let line = buffer[..idx].trim().to_string();
-            buffer = buffer[idx + 1..].to_string();
-
-            if !line.starts_with("data:") {
-                continue;
-            }
-            let data = line.trim_start_matches("data:").trim();
-            if let Ok(v) = serde_json::from_str::<Value>(data) {
-                if v["type"].as_str() == Some("content_block_delta") {
-                    if let Some(t) = v["delta"]["text"].as_str() {
-                        emit_delta(app, &req.window_label, &req.request_id, t.to_string());
-                    }
+    let handle_line = |line: &str| {
+        if !line.starts_with("data:") {
+            return;
+        }
+        let data = line.trim_start_matches("data:").trim();
+        if let Ok(v) = serde_json::from_str::<Value>(data) {
+            if v["type"].as_str() == Some("content_block_delta") {
+                if let Some(t) = v["delta"]["text"].as_str() {
+                    emit_delta(app, &req.window_label, &req.request_id, t.to_string());
                 }
             }
         }
+    };
+
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|e| format!("流式读取中断: {e}"))?;
+        buf.extend_from_slice(&bytes);
+        for line in drain_sse_lines(&mut buf) {
+            handle_line(&line);
+        }
+    }
+    if let Some(line) = flush_remaining_sse_line(&mut buf) {
+        handle_line(&line);
     }
 
     Ok(())

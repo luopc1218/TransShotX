@@ -1,11 +1,12 @@
 use crate::capture::{CaptureStore, GlobalRect};
 use image::RgbaImage;
 use parking_lot::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
 
 const MAX_STITCHED_HEIGHT: u32 = 24_000;
+static SCROLL_LOOP_SESSION_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Growable row-major RGBA buffer so vertical stitching is O(1) amortized `memcpy`
 /// instead of reallocating and pixel-copying the entire tall image on every frame.
@@ -247,6 +248,7 @@ pub fn start_scroll_loop(
     region: GlobalRect,
     state: ScrollCaptureStateHandles,
 ) {
+    let loop_sid = SCROLL_LOOP_SESSION_ID.fetch_add(1, Ordering::SeqCst) + 1;
     state.active.store(true, Ordering::SeqCst);
     state.frames.store(0, Ordering::SeqCst);
     *state.stitched.lock() = None;
@@ -258,9 +260,13 @@ pub fn start_scroll_loop(
         let local_store = CaptureStore::default();
         let mut last_frame: Option<RgbaImage> = None;
 
-        while state.active.load(Ordering::SeqCst) {
+        while state.active.load(Ordering::SeqCst)
+            && SCROLL_LOOP_SESSION_ID.load(Ordering::SeqCst) == loop_sid
+        {
             if let Ok(frame) = local_store.capture_region_fast(region.x, region.y, region.w, region.h) {
-                if !state.active.load(Ordering::SeqCst) {
+                if !state.active.load(Ordering::SeqCst)
+                    || SCROLL_LOOP_SESSION_ID.load(Ordering::SeqCst) != loop_sid
+                {
                     break;
                 }
 

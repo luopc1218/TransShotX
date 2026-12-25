@@ -169,6 +169,41 @@ void transshotx_macos_set_window_capture_excluded(void* ns_window_ptr, bool excl
     [win setSharingType:(excluded ? NSWindowSharingNone : NSWindowSharingReadOnly)];
 }
 
+void transshotx_macos_disable_window_transitions(void* ns_window_ptr) {
+    if (!ns_window_ptr) return;
+    NSWindow* win = (__bridge NSWindow*)ns_window_ptr;
+    [win setAnimationBehavior:NSWindowAnimationBehaviorNone];
+}
+
+void transshotx_macos_configure_overlay_window(void* ns_window_ptr, bool activate_app) {
+    if (!ns_window_ptr) return;
+    @autoreleasepool {
+        if (activate_app) {
+            [NSApp activateIgnoringOtherApps:YES];
+        }
+        NSWindow* win = (__bridge NSWindow*)ns_window_ptr;
+        // NSScreenSaverWindowLevel (1000) > NSMainMenuWindowLevel (24) > NSDockWindowLevel (20)
+        [win setLevel:NSScreenSaverWindowLevel];
+        [win setCollectionBehavior:(NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                    NSWindowCollectionBehaviorStationary |
+                                    NSWindowCollectionBehaviorFullScreenAuxiliary)];
+        [win setAcceptsMouseMovedEvents:YES];
+        [win setAnimationBehavior:NSWindowAnimationBehaviorNone];
+        if (activate_app) {
+            transshotx_macos_focus_overlay_webview(ns_window_ptr);
+        }
+    }
+}
+
+void transshotx_macos_elevate_window_level(void* ns_window_ptr, intptr_t level) {
+    if (!ns_window_ptr) return;
+    NSWindow* win = (__bridge NSWindow*)ns_window_ptr;
+    [win setLevel:(NSWindowLevel)level];
+    [win setCollectionBehavior:(NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                NSWindowCollectionBehaviorStationary |
+                                NSWindowCollectionBehaviorFullScreenAuxiliary)];
+}
+
 void transshotx_macos_set_scroll_monitor_active(bool active) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (active) {

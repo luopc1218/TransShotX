@@ -236,7 +236,7 @@ export const SettingsWindow: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isCloseWindowShortcut(e)) {
         e.preventDefault();
-        getCurrentWindow().hide();
+        void invoke("hide_feature_window", { label: getCurrentWindow().label });
       }
     };
     window.addEventListener("keydown", onKeyDown);

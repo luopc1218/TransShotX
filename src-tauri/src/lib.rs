@@ -54,6 +54,7 @@ pub struct AppState {
     pub scroll_capture: scroll_capture::ScrollCaptureState,
     pub shortcuts_paused: AtomicBool,
     pub shortcut_conflicts: Mutex<HashMap<String, String>>,
+    pub active_ai_streams: Mutex<HashMap<String, (String, tauri::async_runtime::JoinHandle<()>)>>,
 }
 
 #[cfg(target_os = "macos")]
@@ -116,9 +117,13 @@ fn spawn_overlay_focus_watcher(
         let mut last_pos: Option<(i32, i32)> = None;
         let mut last_down: Option<bool> = None;
 
-        while active_flag.load(Ordering::SeqCst) {
+        while active_flag.load(Ordering::SeqCst)
+            && window::current_overlay_session_id() == session_id
+        {
             std::thread::sleep(std::time::Duration::from_millis(8));
-            if !active_flag.load(Ordering::SeqCst) {
+            if !active_flag.load(Ordering::SeqCst)
+                || window::current_overlay_session_id() != session_id
+            {
                 break;
             }
             let left_down = os_left_mouse_down();
@@ -417,32 +422,29 @@ fn register_shortcuts(app: &AppHandle, cfg: &AppConfig) -> HashMap<String, Strin
                 tauri::async_runtime::spawn_blocking(move || match action {
                     "region" => {
                         if let Err(e) = trigger_region_capture(&h) {
-                            logger::log_error("capture.region", &e);
+                            log::error!("[capture.region] {e}");
                         }
                     }
                     "fullscreen" => {
                         if let Err(e) = trigger_fullscreen_capture(&h) {
-                            logger::log_error("capture.fullscreen", &e);
+                            log::error!("[capture.fullscreen] {e}");
                         }
                     }
                     "quick_chat" => {
                         if let Err(e) = window::toggle_quick_chat_window(&h) {
-                            logger::log_error("window.quick_chat", &e);
+                            log::error!("[window.quick_chat] {e}");
                         }
                     }
                     "quick_translate" => {
                         if let Err(e) = window::toggle_quick_translate_window(&h) {
-                            logger::log_error("window.quick_translate", &e);
+                            log::error!("[window.quick_translate] {e}");
                         }
                     }
                     _ => {}
                 });
             }
         }) {
-            logger::log_warn(
-                "shortcut.register",
-                &format!("failed to register {field_key} ({normalized}): {err}"),
-            );
+            log::warn!("[shortcut.register] failed to register {field_key} ({normalized}): {err}");
             conflicts.insert(field_key.to_string(), format!("system:{err}"));
         }
     };
@@ -663,17 +665,16 @@ fn open_config_dir() -> Result<(), String> {
 fn open_log_dir() -> Result<(), String> {
     let dir = logger::log_dir();
     let _ = fs::create_dir_all(&dir);
-    // Ensure log file exists so users always see a concrete file inside the folder
     let log_path = logger::log_file_path();
     if !log_path.exists() {
-        logger::log_info("app", "Log file initialized");
+        log::info!("[app] Log file initialized");
     }
     open_folder_in_os(&dir)
 }
 
 #[tauri::command]
 fn write_frontend_error_log(scope: String, message: String) {
-    logger::log_error(&format!("frontend.{scope}"), &message);
+    log::error!("[frontend.{scope}] {message}");
 }
 
 #[tauri::command]
@@ -767,6 +768,23 @@ fn pick_platform_release_asset(assets: &[serde_json::Value]) -> Option<(String, 
     }
 }
 
+fn parse_semver(v: &str) -> (u64, u64, u64) {
+    let mut parts = v
+        .trim()
+        .trim_start_matches('v')
+        .split(['.', '-', '+'])
+        .filter_map(|p| p.parse::<u64>().ok());
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+fn is_newer_version(latest: &str, current: &str) -> bool {
+    !latest.trim().is_empty() && parse_semver(latest) > parse_semver(current)
+}
+
 #[tauri::command]
 async fn check_for_updates() -> Result<UpdateCheckResult, String> {
     let current = env!("CARGO_PKG_VERSION").to_string();
@@ -826,7 +844,7 @@ async fn check_for_updates() -> Result<UpdateCheckResult, String> {
     let (asset_name, download_url) = pick_platform_release_asset(&assets)
         .map(|(n, u)| (Some(n), Some(u)))
         .unwrap_or((None, None));
-    let has_update = tag != current && !tag.is_empty();
+    let has_update = is_newer_version(&tag, &current);
 
     Ok(UpdateCheckResult {
         current_version: current.clone(),
@@ -915,22 +933,42 @@ async fn download_and_install_update(
 
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
-        if safe_name.ends_with(".exe") {
-            // Silent NSIS in-place upgrade (/S), installer automatically replaces & relaunches
-            Command::new(&target_path)
-                .arg("/S")
-                .spawn()
-                .map_err(|e| format!("启动静默更新安装程序失败: {e}"))?;
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let installer_str = target_path.to_string_lossy().into_owned();
+        let relaunch_exe = std::env::current_exe()
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+
+        // Tauri's NSIS `/S` and MSI `/passive` silent upgrades skip the finish page and do NOT
+        // relaunch the app automatically. Run installer synchronously in a hidden helper shell,
+        // clean up the temp installer, then relaunch the updated executable.
+        let install_step = if safe_name.ends_with(".exe") {
+            format!("start /wait \"\" \"{installer_str}\" /S")
         } else {
-            Command::new("msiexec")
-                .args(["/i", &target_path.to_string_lossy(), "/passive"])
-                .spawn()
-                .map_err(|e| format!("启动 MSI 更新程序失败: {e}"))?;
-        }
+            format!("msiexec /i \"{installer_str}\" /passive")
+        };
+        let relaunch_step = if relaunch_exe.is_empty() {
+            String::new()
+        } else {
+            format!(" & start \"\" \"{relaunch_exe}\"")
+        };
+        let cmd_script = format!(
+            "ping 127.0.0.1 -n 2 >nul & {install_step} & del /f /q \"{installer_str}\" >nul 2>&1{relaunch_step}"
+        );
+
+        Command::new("cmd")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["/C", &cmd_script])
+            .spawn()
+            .map_err(|e| format!("启动静默更新安装程序失败: {e}"))?;
+
         let app_exit = app.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(600));
+            std::thread::sleep(std::time::Duration::from_millis(300));
             app_exit.exit(0);
         });
     }
@@ -955,13 +993,17 @@ async fn download_and_install_update(
                     if tar_ok {
                         let new_app = tmp_extract.join("TransShotX.app");
                         if new_app.exists() {
-                            // Atomic replace via shell after process exits, then relaunch
+                            let sh_quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+                            let dest_app = parent_dir.join("TransShotX.app");
+                            let dest_q = sh_quote(&dest_app.to_string_lossy());
+                            // Atomic replace via shell after process exits, strip Gatekeeper quarantine, clean up temps, then relaunch
                             let script = format!(
-                                "sleep 1; rm -rf '{}' && mv '{}' '{}' && open '{}'",
-                                app_bundle.to_string_lossy(),
-                                new_app.to_string_lossy(),
-                                parent_dir.join("TransShotX.app").to_string_lossy(),
-                                parent_dir.join("TransShotX.app").to_string_lossy(),
+                                "sleep 1; rm -rf {old} && mv {src} {dest} && (xattr -cr {dest} 2>/dev/null || true) && rm -rf {tmp} {tar} && open {dest}",
+                                old = sh_quote(&app_bundle.to_string_lossy()),
+                                src = sh_quote(&new_app.to_string_lossy()),
+                                dest = dest_q,
+                                tmp = sh_quote(&tmp_extract.to_string_lossy()),
+                                tar = sh_quote(&target_path.to_string_lossy()),
                             );
                             let _ = Command::new("sh").args(["-c", &script]).spawn();
                             let app_exit = app.clone();
@@ -1097,6 +1139,10 @@ fn reset_all_data(app: AppHandle, state: State<AppState>) -> Result<AppConfig, S
     let _ = app.autolaunch().disable();
 
     *state.config.lock() = default_cfg.clone();
+    state.overlay_active.store(false, Ordering::SeqCst);
+    state.scroll_capture.cancel();
+    window::close_scroll_hud_window(&app);
+    window::hide_all_overlay_windows(&app);
     state.capture.clear_captured_screens();
     state.capture.pinned_images.lock().clear();
     *state.ocr_popup_payload.lock() = None;
@@ -1491,12 +1537,29 @@ fn set_sticky_window_bounds(
     window::set_sticky_bounds(&app, &label, x, y, w, h)
 }
 
+fn abort_window_ai_stream(state: &AppState, label: &str) {
+    if let Some((_, handle)) = state.active_ai_streams.lock().remove(label) {
+        handle.abort();
+    }
+}
+
+#[tauri::command]
+fn hide_feature_window(app: AppHandle, state: State<AppState>, label: String) {
+    abort_window_ai_stream(&state, &label);
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.hide();
+    }
+    window::sync_macos_activation_policy_excluding(&app, Some(&label));
+}
+
 #[tauri::command]
 fn close_pin_window(app: AppHandle, state: State<AppState>, id: String, label: String) {
+    abort_window_ai_stream(&state, &label);
     state.capture.remove_pinned(&id);
     if let Some(win) = app.get_webview_window(&label) {
         let _ = win.destroy();
     }
+    window::sync_macos_activation_policy_excluding(&app, Some(&label));
 }
 
 #[tauri::command]
@@ -1793,6 +1856,20 @@ async fn ai_translate_image_inplace(
 }
 
 #[tauri::command]
+fn cancel_ai_stream(state: State<AppState>, request_id: String) {
+    let mut map = state.active_ai_streams.lock();
+    let target_key = map
+        .iter()
+        .find(|(_, (rid, _))| rid == &request_id)
+        .map(|(k, _)| k.clone());
+    if let Some(k) = target_key {
+        if let Some((_, handle)) = map.remove(&k) {
+            handle.abort();
+        }
+    }
+}
+
+#[tauri::command]
 fn start_ai_stream(
     app: AppHandle,
     state: State<AppState>,
@@ -1835,9 +1912,17 @@ fn start_ai_stream(
     let need_ocr = request.mode == "ocr_translate" && cfg.ocr_mode_enabled;
     let ocr_engine = cfg.ocr_engine.clone();
     let win_label = request.window_label.clone();
+    let win_label_key = win_label.clone();
+    let win_label_cleanup = win_label.clone();
     let req_id = request.request_id.clone();
+    let req_id_key = req_id.clone();
+    let req_id_cleanup = req_id.clone();
+    let app_for_task = app.clone();
 
-    tauri::async_runtime::spawn(async move {
+    // Automatically abort any previous in-flight AI stream for this window (prevents wasted tokens on retry/new query)
+    abort_window_ai_stream(&state, &win_label_key);
+
+    let handle = tauri::async_runtime::spawn(async move {
         let (jpeg_b64, ocr_text) = match pinned_rgba {
             Some(rgba) => tauri::async_runtime::spawn_blocking(move || {
                 if need_ocr {
@@ -1857,7 +1942,7 @@ fn start_ai_stream(
             .map(|(j, o)| {
                 if let Some(ref res) = o {
                     if !res.full_text.trim().is_empty() {
-                        let _ = app.emit_to(
+                        let _ = app_for_task.emit_to(
                             &win_label,
                             "ocr-extracted",
                             OcrExtractedEvent {
@@ -1880,8 +1965,18 @@ fn start_ai_stream(
             .unwrap_or((None, None)),
             None => (None, None),
         };
-        run_ai_stream(app, profile, preset, jpeg_b64, ocr_text, request).await;
+        run_ai_stream(app_for_task.clone(), profile, preset, jpeg_b64, ocr_text, request).await;
+        let st = app_for_task.state::<AppState>();
+        let mut map = st.active_ai_streams.lock();
+        if map.get(&win_label_cleanup).map(|(rid, _)| rid.as_str()) == Some(req_id_cleanup.as_str()) {
+            map.remove(&win_label_cleanup);
+        }
     });
+
+    state
+        .active_ai_streams
+        .lock()
+        .insert(win_label_key, (req_id_key, handle));
 
     Ok(())
 }
@@ -1955,15 +2050,6 @@ fn setup_tray(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     logger::install_panic_hook();
-    logger::log_info(
-        "app.startup",
-        &format!(
-            "TransShotX v{} starting on {} ({})",
-            env!("CARGO_PKG_VERSION"),
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        ),
-    );
     let initial_config = load_config();
     let app_state = AppState {
         config: Mutex::new(initial_config.clone()),
@@ -1973,9 +2059,24 @@ pub fn run() {
         scroll_capture: scroll_capture::ScrollCaptureState::default(),
         shortcuts_paused: AtomicBool::new(false),
         shortcut_conflicts: Mutex::new(HashMap::new()),
+        active_ai_streams: Mutex::new(HashMap::new()),
     };
 
+    let log_plugin = tauri_plugin_log::Builder::new()
+        .level(log::LevelFilter::Info)
+        .max_file_size(2 * 1024 * 1024)
+        .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepOne)
+        .clear_targets()
+        .target(tauri_plugin_log::Target::new(
+            tauri_plugin_log::TargetKind::Folder {
+                path: logger::log_dir(),
+                file_name: Some("transshotx".into()),
+            },
+        ))
+        .build();
+
     tauri::Builder::default()
+        .plugin(log_plugin)
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             let _ = window::open_settings_window(app);
         }))
@@ -1987,6 +2088,12 @@ pub fn run() {
         ))
         .manage(app_state)
         .setup(move |app| {
+            log::info!(
+                "[app.startup] TransShotX v{} started on {} ({})",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            );
             setup_tray(app, initial_config.ai_enabled, &initial_config.ui_language)?;
             register_shortcuts(app.handle(), &initial_config);
             apply_theme_to_windows(app.handle(), &initial_config.theme);
@@ -2025,8 +2132,9 @@ pub fn run() {
                 }
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
+                    abort_window_ai_stream(&win.state::<AppState>(), label);
                     let _ = win.hide();
-                    window::sync_macos_activation_policy(win.app_handle());
+                    window::sync_macos_activation_policy_excluding(win.app_handle(), Some(label));
                 }
             } else if label.starts_with("pin-") || label.starts_with("sticky-") {
                 if let WindowEvent::Destroyed = event {
@@ -2034,9 +2142,10 @@ pub fn run() {
                         .trim_start_matches("pin-")
                         .trim_start_matches("sticky-");
                     let state = win.state::<AppState>();
+                    abort_window_ai_stream(&state, label);
                     let mut map = state.capture.pinned_images.lock();
                     map.retain(|k, _| !k.starts_with(prefix));
-                    window::sync_macos_activation_policy(win.app_handle());
+                    window::sync_macos_activation_policy_excluding(win.app_handle(), Some(label));
                 }
             }
         })
@@ -2082,6 +2191,7 @@ pub fn run() {
             scroll_mask_passthrough_pulse,
             get_pinned_image,
             set_sticky_window_bounds,
+            hide_feature_window,
             close_pin_window,
             extract_pinned_ocr,
             get_ocr_result,
@@ -2092,12 +2202,16 @@ pub fn run() {
             copy_text_to_clipboard,
             read_text_from_clipboard,
             start_ai_stream,
+            cancel_ai_stream,
             ai_edit_image,
             ai_translate_image_inplace,
         ])
         .build(tauri::generate_context!())
         .expect("error while building TransShotX")
         .run(|app_handle, event| {
+            if let RunEvent::Exit = event {
+                ocr::shutdown_rapidocr_daemon();
+            }
             #[cfg(target_os = "macos")]
             if let RunEvent::Reopen {
                 has_visible_windows: false,

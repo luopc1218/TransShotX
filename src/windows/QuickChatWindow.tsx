@@ -74,7 +74,7 @@ export const QuickChatWindow: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" || isCloseWindowShortcut(e)) {
         e.preventDefault();
-        getCurrentWindow().hide();
+        void invoke("hide_feature_window", { label: getCurrentWindow().label });
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -267,7 +267,7 @@ export const QuickChatWindow: React.FC = () => {
           {!isMac && (
             <button
               title={t("escHide")}
-              onClick={() => getCurrentWindow().hide()}
+              onClick={() => void invoke("hide_feature_window", { label: getCurrentWindow().label })}
               className="p-1.5 rounded-lg hover:bg-red-500 hover:text-white text-slate-500 dark:text-slate-400 transition cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />

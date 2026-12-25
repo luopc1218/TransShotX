@@ -13,6 +13,7 @@ use tauri::{PhysicalPosition, PhysicalSize};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 static OVERLAY_SESSION_ID: AtomicU64 = AtomicU64::new(0);
+static SCROLL_MASK_SESSION_ID: AtomicU64 = AtomicU64::new(0);
 static SCROLL_MASK_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SCROLL_IS_PASSTHROUGH: AtomicBool = AtomicBool::new(false);
 static SCROLL_PASSTHROUGH_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
@@ -30,6 +31,9 @@ fn now_unix_ms() -> u64 {
 #[cfg(target_os = "macos")]
 extern "C" {
     fn transshotx_macos_set_window_capture_excluded(ns_window_ptr: *mut std::ffi::c_void, excluded: bool);
+    fn transshotx_macos_disable_window_transitions(ns_window_ptr: *mut std::ffi::c_void);
+    fn transshotx_macos_configure_overlay_window(ns_window_ptr: *mut std::ffi::c_void, activate_app: bool);
+    fn transshotx_macos_elevate_window_level(ns_window_ptr: *mut std::ffi::c_void, level: isize);
     fn transshotx_macos_set_scroll_monitor_active(active: bool);
     fn transshotx_macos_last_scroll_ms() -> i64;
 }
@@ -94,21 +98,11 @@ pub fn disable_window_transitions(win: &tauri::WebviewWindow) {
     }
     #[cfg(target_os = "macos")]
     {
-        use std::ffi::{c_char, c_void};
-        #[link(name = "objc")]
-        extern "C" {
-            fn sel_registerName(name: *const c_char) -> *mut c_void;
-            fn objc_msgSend();
-        }
         let win_clone = win.clone();
         let _ = win.run_on_main_thread(move || unsafe {
-            type MsgSendIsize = unsafe extern "C" fn(*mut c_void, *mut c_void, isize);
-            let send_isize: MsgSendIsize = std::mem::transmute(objc_msgSend as *const ());
             if let Ok(ns_win) = win_clone.ns_window() {
                 if !ns_win.is_null() {
-                    // NSWindowAnimationBehaviorNone = 2
-                    let anim_sel = sel_registerName(c"setAnimationBehavior:".as_ptr());
-                    send_isize(ns_win, anim_sel, 2);
+                    transshotx_macos_disable_window_transitions(ns_win);
                 }
             }
         });
@@ -301,57 +295,11 @@ pub fn center_window_on_active_monitor(
 /// - `setAcceptsMouseMovedEvents: YES` ensures live mousemove events flow immediately
 #[cfg(target_os = "macos")]
 pub fn configure_macos_overlay_window(win: &tauri::WebviewWindow, activate_app: bool) {
-    use std::ffi::{c_char, c_void};
-
-    #[link(name = "objc")]
-    extern "C" {
-        fn objc_getClass(name: *const c_char) -> *mut c_void;
-        fn sel_registerName(name: *const c_char) -> *mut c_void;
-        fn objc_msgSend();
-    }
-
-    extern "C" {
-        fn transshotx_macos_focus_overlay_webview(ns_window_ptr: *mut c_void);
-    }
-
     let win_clone = win.clone();
     let _ = win.run_on_main_thread(move || unsafe {
-        type MsgSendId = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
-        type MsgSendBool = unsafe extern "C" fn(*mut c_void, *mut c_void, bool);
-        type MsgSendIsize = unsafe extern "C" fn(*mut c_void, *mut c_void, isize);
-        type MsgSendUsize = unsafe extern "C" fn(*mut c_void, *mut c_void, usize);
-
-        let send_id: MsgSendId = std::mem::transmute(objc_msgSend as *const ());
-        let send_bool: MsgSendBool = std::mem::transmute(objc_msgSend as *const ());
-        let send_isize: MsgSendIsize = std::mem::transmute(objc_msgSend as *const ());
-        let send_usize: MsgSendUsize = std::mem::transmute(objc_msgSend as *const ());
-
-        if activate_app {
-            let ns_app_cls = objc_getClass(c"NSApplication".as_ptr());
-            let shared_sel = sel_registerName(c"sharedApplication".as_ptr());
-            let ns_app = send_id(ns_app_cls, shared_sel);
-            if !ns_app.is_null() {
-                let activate_sel = sel_registerName(c"activateIgnoringOtherApps:".as_ptr());
-                send_bool(ns_app, activate_sel, true);
-            }
-        }
-
         if let Ok(ns_win) = win_clone.ns_window() {
             if !ns_win.is_null() {
-                // NSScreenSaverWindowLevel (1000) > NSMainMenuWindowLevel (24) > NSDockWindowLevel (20)
-                let level_sel = sel_registerName(c"setLevel:".as_ptr());
-                send_isize(ns_win, level_sel, 1000);
-
-                // CanJoinAllSpaces (1<<0) | Stationary (1<<4) | FullScreenAuxiliary (1<<8)
-                let behavior_sel = sel_registerName(c"setCollectionBehavior:".as_ptr());
-                send_usize(ns_win, behavior_sel, (1 << 0) | (1 << 4) | (1 << 8));
-
-                let mouse_moved_sel = sel_registerName(c"setAcceptsMouseMovedEvents:".as_ptr());
-                send_bool(ns_win, mouse_moved_sel, true);
-
-                if activate_app {
-                    transshotx_macos_focus_overlay_webview(ns_win);
-                }
+                transshotx_macos_configure_overlay_window(ns_win, activate_app);
             }
         }
     });
@@ -366,26 +314,11 @@ pub fn configure_macos_overlay_window(win: &tauri::WebviewWindow, activate_app: 
 
 #[cfg(target_os = "macos")]
 pub fn elevate_macos_window_level(win: &tauri::WebviewWindow, level: isize) {
-    use std::ffi::{c_char, c_void};
-
-    #[link(name = "objc")]
-    extern "C" {
-        fn sel_registerName(name: *const c_char) -> *mut c_void;
-        fn objc_msgSend();
-    }
-
     let win_clone = win.clone();
     let _ = win.run_on_main_thread(move || unsafe {
-        type MsgSendIsize = unsafe extern "C" fn(*mut c_void, *mut c_void, isize);
-        type MsgSendUsize = unsafe extern "C" fn(*mut c_void, *mut c_void, usize);
-        let send_isize: MsgSendIsize = std::mem::transmute(objc_msgSend as *const ());
-        let send_usize: MsgSendUsize = std::mem::transmute(objc_msgSend as *const ());
         if let Ok(ns_win) = win_clone.ns_window() {
             if !ns_win.is_null() {
-                let level_sel = sel_registerName(c"setLevel:".as_ptr());
-                send_isize(ns_win, level_sel, level);
-                let behavior_sel = sel_registerName(c"setCollectionBehavior:".as_ptr());
-                send_usize(ns_win, behavior_sel, (1 << 0) | (1 << 4) | (1 << 8));
+                transshotx_macos_elevate_window_level(ns_win, level);
             }
         }
     });
@@ -398,28 +331,55 @@ pub fn elevate_macos_window_level(_win: &tauri::WebviewWindow, _level: isize) {}
 /// - Regular while any main/feature window (settings, pin, quick-chat, quick-translate, ocr-result)
 ///   is visible so macOS Mission Control, Stage Manager, Cmd+Tab, and Window Tiling recognize it.
 /// - Accessory as soon as all feature windows are hidden/closed so it stays a pure menu-bar app.
-pub fn sync_macos_activation_policy(app: &AppHandle) {
+pub fn sync_macos_activation_policy_excluding(app: &AppHandle, exclude_label: Option<&str>) {
     #[cfg(target_os = "macos")]
     {
-        let has_feature_win = app.webview_windows().iter().any(|(label, win)| {
-            let is_feature = label == "settings"
-                || label == "quick-translate"
-                || label == "quick-chat"
-                || label == "ocr-result"
-                || label.starts_with("pin-");
-            is_feature && win.is_visible().unwrap_or(false)
+        let exclude = exclude_label.map(|s| s.to_string());
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let has_feature_win = app_clone.webview_windows().iter().any(|(label, win)| {
+                if exclude.as_deref() == Some(label.as_str()) {
+                    return false;
+                }
+                let is_feature = label == "settings"
+                    || label == "quick-translate"
+                    || label == "quick-chat"
+                    || label == "ocr-result"
+                    || label.starts_with("pin-");
+                is_feature && win.is_visible().unwrap_or(false)
+            });
+            let policy = if has_feature_win {
+                ActivationPolicy::Regular
+            } else {
+                ActivationPolicy::Accessory
+            };
+            let _ = app_clone.set_activation_policy(policy);
         });
-        let policy = if has_feature_win {
-            ActivationPolicy::Regular
-        } else {
-            ActivationPolicy::Accessory
-        };
-        let _ = app.set_activation_policy(policy);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, exclude_label);
+    }
+}
+
+/// Immediately promote macOS app to Regular activation policy when showing a feature window
+/// (avoids racing with async `win.show()` visibility updates).
+pub fn ensure_macos_regular_policy(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let _ = app_clone.set_activation_policy(ActivationPolicy::Regular);
+        });
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = app;
     }
+}
+
+pub fn sync_macos_activation_policy(app: &AppHandle) {
+    sync_macos_activation_policy_excluding(app, None);
 }
 
 pub fn activate_macos_overlay_window(win: &tauri::WebviewWindow) {
@@ -483,7 +443,7 @@ pub fn prewarm_overlay_windows(app: &AppHandle) {
         }
     }
     if count == 0 && app.get_webview_window("overlay-0").is_none() {
-        let _ = WebviewWindowBuilder::new(
+        if let Ok(win) = WebviewWindowBuilder::new(
             app,
             "overlay-0",
             WebviewUrl::App("/?window=overlay&idx=0".into()),
@@ -497,7 +457,12 @@ pub fn prewarm_overlay_windows(app: &AppHandle) {
         .shadow(false)
         .visible(false)
         .inner_size(1440.0, 900.0)
-        .build();
+        .build()
+        {
+            disable_window_transitions(&win);
+            #[cfg(target_os = "macos")]
+            configure_macos_overlay_window(&win, false);
+        }
     }
 }
 
@@ -689,6 +654,7 @@ pub fn enter_scroll_mask_mode(app: &AppHandle, gx: f64, gy: f64, gw: f64, gh: f6
         w: gw,
         h: gh,
     };
+    let mask_sid = SCROLL_MASK_SESSION_ID.fetch_add(1, Ordering::SeqCst) + 1;
     SCROLL_MASK_ACTIVE.store(true, Ordering::SeqCst);
     SCROLL_IS_PASSTHROUGH.store(false, Ordering::SeqCst);
     SCROLL_PASSTHROUGH_UNTIL_MS.store(0, Ordering::SeqCst);
@@ -708,7 +674,9 @@ pub fn enter_scroll_mask_mode(app: &AppHandle, gx: f64, gy: f64, gw: f64, gh: f6
 
     let app_clone = app.clone();
     std::thread::spawn(move || {
-        while SCROLL_MASK_ACTIVE.load(Ordering::SeqCst) {
+        while SCROLL_MASK_ACTIVE.load(Ordering::SeqCst)
+            && SCROLL_MASK_SESSION_ID.load(Ordering::SeqCst) == mask_sid
+        {
             let now = now_unix_ms();
             let until = SCROLL_PASSTHROUGH_UNTIL_MS.load(Ordering::SeqCst);
             #[cfg(target_os = "macos")]
@@ -819,7 +787,7 @@ pub fn open_pin_window(
 
     // Position on the monitor where capture happened (or cursor monitor) BEFORE maximizing
     center_window_on_active_monitor(app, &win, win_w, win_h, anchor_global);
-    sync_macos_activation_policy(app);
+    ensure_macos_regular_policy(app);
     let _ = win.maximize();
     let _ = win.set_focus();
     Ok(label)
@@ -927,12 +895,13 @@ pub fn toggle_quick_translate_window(app: &AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("quick-translate") {
         if win.is_visible().unwrap_or(false) {
             let _ = win.hide();
+            sync_macos_activation_policy_excluding(app, Some("quick-translate"));
         } else {
             center_window_on_active_monitor(app, &win, 700.0, 560.0, None);
+            ensure_macos_regular_policy(app);
             let _ = win.show();
             let _ = win.set_focus();
         }
-        sync_macos_activation_policy(app);
         return Ok(());
     }
 
@@ -967,7 +936,7 @@ pub fn toggle_quick_translate_window(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| format!("Failed to open quick-translate window: {e}"))?;
 
     center_window_on_active_monitor(app, &win, 700.0, 560.0, None);
-    sync_macos_activation_policy(app);
+    ensure_macos_regular_policy(app);
     let _ = win.set_focus();
     Ok(())
 }
@@ -979,8 +948,8 @@ pub fn open_ocr_result_window(
     if let Some(win) = app.get_webview_window("ocr-result") {
         let _ = app.emit_to("ocr-result", "ocr-result-refresh", ());
         center_window_on_active_monitor(app, &win, 1080.0, 680.0, anchor_global);
+        ensure_macos_regular_policy(app);
         let _ = win.show();
-        sync_macos_activation_policy(app);
         let _ = win.set_focus();
         return Ok(());
     }
@@ -1016,7 +985,7 @@ pub fn open_ocr_result_window(
         .map_err(|e| format!("Failed to open OCR window: {e}"))?;
 
     center_window_on_active_monitor(app, &win, 1080.0, 680.0, anchor_global);
-    sync_macos_activation_policy(app);
+    ensure_macos_regular_policy(app);
     let _ = win.set_focus();
     Ok(())
 }
@@ -1025,12 +994,13 @@ pub fn toggle_quick_chat_window(app: &AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("quick-chat") {
         if win.is_visible().unwrap_or(false) {
             let _ = win.hide();
+            sync_macos_activation_policy_excluding(app, Some("quick-chat"));
         } else {
             center_window_on_active_monitor(app, &win, 640.0, 520.0, None);
+            ensure_macos_regular_policy(app);
             let _ = win.show();
             let _ = win.set_focus();
         }
-        sync_macos_activation_policy(app);
         return Ok(());
     }
 
@@ -1065,7 +1035,7 @@ pub fn toggle_quick_chat_window(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| format!("Failed to open quick-chat window: {e}"))?;
 
     center_window_on_active_monitor(app, &win, 640.0, 520.0, None);
-    sync_macos_activation_policy(app);
+    ensure_macos_regular_policy(app);
     let _ = win.set_focus();
     Ok(())
 }
@@ -1075,9 +1045,9 @@ pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
         if !win.is_visible().unwrap_or(false) {
             center_window_on_active_monitor(app, &win, 880.0, 620.0, None);
         }
+        ensure_macos_regular_policy(app);
         let _ = win.show();
         let _ = win.unminimize();
-        sync_macos_activation_policy(app);
         let _ = win.set_focus();
         return Ok(());
     }
@@ -1093,7 +1063,7 @@ pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| format!("Failed to open settings window: {e}"))?;
 
     center_window_on_active_monitor(app, &win, 880.0, 620.0, None);
-    sync_macos_activation_policy(app);
+    ensure_macos_regular_policy(app);
     let _ = win.set_focus();
     Ok(())
 }
@@ -1202,11 +1172,13 @@ pub fn open_scroll_hud_window(
     .skip_taskbar(true)
     .resizable(false)
     .shadow(false)
+    .visible(false)
     .inner_size(hud_log_w, hud_log_h)
     .focused(false)
     .build()
     .map_err(|e| format!("Failed to open scroll HUD: {e}"))?;
 
+    disable_window_transitions(&win);
     #[cfg(target_os = "macos")]
     {
         let _ = win.set_position(LogicalPosition::new(hud_x, hud_y));
@@ -1219,7 +1191,7 @@ pub fn open_scroll_hud_window(
     }
 
     set_window_capture_excluded(&win, true);
-    disable_window_transitions(&win);
+    show_window_no_activate(&win);
     elevate_macos_window_level(&win, 1001);
     Ok(())
 }

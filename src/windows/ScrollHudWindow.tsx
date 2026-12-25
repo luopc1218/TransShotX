@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Copy, Download, Sparkles, X, ScrollText } from "lucide-react";
 import type { AppConfig } from "../types";
@@ -20,6 +21,19 @@ export const ScrollHudWindow: React.FC = () => {
   });
   const [aiEnabled, setAiEnabled] = useState(true);
   const [finishing, setFinishing] = useState(false);
+  const finishingRef = useRef(false);
+
+  const handleFinish = useCallback(async (action: "copy_only" | "save_only" | "pin_translate") => {
+    if (finishingRef.current) return;
+    finishingRef.current = true;
+    setFinishing(true);
+    try {
+      await invoke("finish_scroll_capture", { action });
+    } catch {
+      finishingRef.current = false;
+      setFinishing(false);
+    }
+  }, []);
 
   useEffect(() => {
     invoke<AppConfig>("get_config")
@@ -37,12 +51,18 @@ export const ScrollHudWindow: React.FC = () => {
     };
 
     register(
+      listen<AppConfig>("config-updated", (ev) => {
+        setAiEnabled(ev.payload.ai_enabled ?? true);
+      })
+    );
+    register(
       win.listen<ScrollProgressEvent>("scroll-capture-progress", (ev) => {
         setProgress(ev.payload);
       })
     );
     register(
       win.listen("scroll-hud-reset", () => {
+        finishingRef.current = false;
         setProgress({ width: 0, height: 0, frames: 0 });
         setFinishing(false);
       })
@@ -52,7 +72,7 @@ export const ScrollHudWindow: React.FC = () => {
       if (e.key === "Escape") {
         invoke("cancel_scroll_capture");
       } else if (e.key === "Enter") {
-        handleFinish("copy_only");
+        void handleFinish("copy_only");
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -62,17 +82,7 @@ export const ScrollHudWindow: React.FC = () => {
       unsubs.forEach((u) => u());
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, []);
-
-  const handleFinish = async (action: "copy_only" | "save_only" | "pin_translate") => {
-    if (finishing) return;
-    setFinishing(true);
-    try {
-      await invoke("finish_scroll_capture", { action });
-    } catch {
-      setFinishing(false);
-    }
-  };
+  }, [handleFinish]);
 
   return (
     <div className="w-screen h-screen flex items-center justify-center p-1 select-none">
