@@ -1,6 +1,6 @@
 [package]
 name = "transshotx"
-version = "0.1.6"
+version = "0.1.7"
 description = "Lightweight cross-platform open-source screenshot & AI OCR translation desktop app"
 authors = ["TransShotX Contributors"]
 license = "MIT"
