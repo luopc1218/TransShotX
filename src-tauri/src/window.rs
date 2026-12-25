@@ -129,23 +129,53 @@ pub fn show_window_no_activate(win: &tauri::WebviewWindow) {
             fn SetWindowLongPtrW(hwnd: isize, n_index: i32, dw_new_long: isize) -> isize;
             fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
         }
-        if let Ok(hwnd) = win.hwnd() {
-            const GWL_EXSTYLE: i32 = -20;
-            const WS_EX_NOACTIVATE: isize = 0x0800_0000;
-            const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
-            const SW_SHOWNOACTIVATE: i32 = 4;
-            unsafe {
-                let style = GetWindowLongPtrW(hwnd.0 as isize, GWL_EXSTYLE);
-                let desired = style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
-                if desired != style {
-                    SetWindowLongPtrW(hwnd.0 as isize, GWL_EXSTYLE, desired);
+        let win_clone = win.clone();
+        let _ = win.run_on_main_thread(move || {
+            if let Ok(hwnd) = win_clone.hwnd() {
+                const GWL_EXSTYLE: i32 = -20;
+                const WS_EX_NOACTIVATE: isize = 0x0800_0000;
+                const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+                const SW_SHOWNOACTIVATE: i32 = 4;
+                unsafe {
+                    let style = GetWindowLongPtrW(hwnd.0 as isize, GWL_EXSTYLE);
+                    let desired = style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+                    if desired != style {
+                        SetWindowLongPtrW(hwnd.0 as isize, GWL_EXSTYLE, desired);
+                    }
+                    let _ = ShowWindow(hwnd.0 as isize, SW_SHOWNOACTIVATE);
                 }
-                let _ = ShowWindow(hwnd.0 as isize, SW_SHOWNOACTIVATE);
+            } else {
+                let _ = win_clone.show();
             }
-            return;
-        }
+        });
+        return;
     }
     let _ = win.show();
+}
+
+/// Reliably hide a floating HUD/toast window that was shown via `show_window_no_activate`.
+/// On Windows, raw `SW_SHOWNOACTIVATE` bypasses Tauri/tao's cached visibility state, so we
+/// explicitly invoke both `ShowWindow(SW_HIDE)` and `win.hide()` on the UI thread.
+pub fn hide_window_reliable(win: &tauri::WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+        }
+        let win_clone = win.clone();
+        let _ = win.run_on_main_thread(move || {
+            if let Ok(hwnd) = win_clone.hwnd() {
+                const SW_HIDE: i32 = 0;
+                unsafe {
+                    let _ = ShowWindow(hwnd.0 as isize, SW_HIDE);
+                }
+            }
+            let _ = win_clone.hide();
+        });
+        return;
+    }
+    let _ = win.hide();
 }
 
 pub fn current_overlay_session_id() -> u64 {
@@ -1196,6 +1226,6 @@ pub fn open_scroll_hud_window(
 
 pub fn close_scroll_hud_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("scroll-hud") {
-        let _ = win.hide();
+        hide_window_reliable(&win);
     }
 }

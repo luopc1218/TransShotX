@@ -10,22 +10,36 @@ interface ToastPayload {
 export const ToastWindow: React.FC = () => {
   const [message, setMessage] = useState("已复制到剪贴板");
   const [seq, setSeq] = useState(0);
+  const [visible, setVisible] = useState(false);
 
   useEffect(() => {
     const win = getCurrentWindow();
     let unlisten: (() => void) | null = null;
+    let hideTimer: number | null = null;
+
     win
       .listen<ToastPayload>("toast-show", (event) => {
         setMessage(event.payload.message);
         setSeq(event.payload.seq);
+        setVisible(true);
+        if (hideTimer !== null) {
+          window.clearTimeout(hideTimer);
+        }
+        hideTimer = window.setTimeout(() => {
+          setVisible(false);
+          hideTimer = null;
+        }, 1600);
       })
       .then((fn) => {
         unlisten = fn;
       });
     return () => {
+      if (hideTimer !== null) window.clearTimeout(hideTimer);
       if (unlisten) unlisten();
     };
   }, []);
+
+  if (!visible) return null;
 
   return (
     <div className="w-screen h-screen flex items-center justify-center bg-transparent pointer-events-none select-none">

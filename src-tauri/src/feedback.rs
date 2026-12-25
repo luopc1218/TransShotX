@@ -266,7 +266,7 @@ pub fn show_toast(app: &AppHandle, message: &str) {
             std::thread::sleep(std::time::Duration::from_millis(1600));
             if TOAST_SEQ.load(Ordering::SeqCst) == seq {
                 if let Some(w) = app_clone.get_webview_window("toast") {
-                    let _ = w.hide();
+                    crate::window::hide_window_reliable(&w);
                 }
             }
         });
