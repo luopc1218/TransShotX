@@ -1,15 +1,23 @@
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "macos")]
+use std::sync::atomic::AtomicBool;
+
+#[cfg(target_os = "macos")]
+static AUTO_RESET_PERFORMED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PermissionStatus {
     pub platform: String,
     pub screen_recording: bool,
     pub all_granted: bool,
+    pub auto_reset_performed: bool,
 }
 
 #[cfg(target_os = "macos")]
 mod macos {
+    use super::AUTO_RESET_PERFORMED;
     use std::process::Command;
+    use std::sync::atomic::Ordering;
 
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
@@ -23,6 +31,7 @@ mod macos {
             platform: "macos".into(),
             screen_recording,
             all_granted: screen_recording,
+            auto_reset_performed: AUTO_RESET_PERFORMED.load(Ordering::SeqCst),
         }
     }
 
@@ -51,6 +60,42 @@ mod macos {
         let _ = unsafe { CGRequestScreenCaptureAccess() };
         open_screen_recording_settings();
     }
+
+    /// Automatically reset stale macOS ScreenCapture TCC entry ONCE per launch when the user
+    /// had already completed onboarding previously (meaning an update/reinstall changed the ad-hoc CDHash).
+    /// Also pre-registers the new binary in System Settings via `CGRequestScreenCaptureAccess()`
+    /// so the user only needs to toggle the switch ON without manually removing the old entry.
+    pub fn auto_reset_stale_if_needed(onboarding_completed: bool) -> bool {
+        if !onboarding_completed {
+            return false;
+        }
+        if unsafe { CGPreflightScreenCaptureAccess() } {
+            return false;
+        }
+        if AUTO_RESET_PERFORMED.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        log::info!(
+            "[permissions] Detected ungranted ScreenCapture after onboarding (likely app update/reinstall); auto-resetting stale TCC entry"
+        );
+        let _ = Command::new("tccutil")
+            .args(["reset", "ScreenCapture", "com.transshotx.app"])
+            .status();
+        let _ = unsafe { CGRequestScreenCaptureAccess() };
+        true
+    }
+}
+
+pub fn auto_reset_stale_screen_recording_if_needed(onboarding_completed: bool) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::auto_reset_stale_if_needed(onboarding_completed)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = onboarding_completed;
+        false
+    }
 }
 
 pub fn check_permissions() -> PermissionStatus {
@@ -64,6 +109,7 @@ pub fn check_permissions() -> PermissionStatus {
             platform: "windows".into(),
             screen_recording: true,
             all_granted: true,
+            auto_reset_performed: false,
         }
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -72,6 +118,7 @@ pub fn check_permissions() -> PermissionStatus {
             platform: "linux".into(),
             screen_recording: true,
             all_granted: true,
+            auto_reset_performed: false,
         }
     }
 }

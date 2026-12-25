@@ -17,6 +17,7 @@ export interface PermissionStatus {
   platform: string;
   screen_recording: boolean;
   all_granted: boolean;
+  auto_reset_performed?: boolean;
 }
 
 interface Props {
@@ -190,8 +191,14 @@ export const PermissionGate: React.FC<Props> = ({ children }) => {
           </div>
 
           {!status.screen_recording && status.platform === "macos" && (
-            <div className="rounded-xl px-3.5 py-2.5 bg-amber-50/80 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/25 text-xs text-amber-800 dark:text-amber-200/90 leading-relaxed">
-              {t("permStaleHint")}
+            <div
+              className={`rounded-xl px-3.5 py-2.5 border text-xs leading-relaxed ${
+                status.auto_reset_performed
+                  ? "bg-blue-50/80 dark:bg-cyan-500/10 border-blue-200/80 dark:border-cyan-500/25 text-blue-800 dark:text-cyan-200/90"
+                  : "bg-amber-50/80 dark:bg-amber-500/10 border-amber-200/80 dark:border-amber-500/25 text-amber-800 dark:text-amber-200/90"
+              }`}
+            >
+              {status.auto_reset_performed ? t("permAutoResetHint") : t("permStaleHint")}
             </div>
           )}
         </div>

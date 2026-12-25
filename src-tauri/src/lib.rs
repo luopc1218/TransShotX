@@ -2101,6 +2101,13 @@ pub fn run() {
             window::prewarm_overlay_windows(app.handle());
             feedback::prewarm_toast_window(app.handle());
 
+            // On macOS, if the user already completed onboarding but Screen Recording is ungranted
+            // (typical after updating/reinstalling an unsigned build), auto-clear the stale TCC entry once
+            // so the user only needs to toggle the switch ON without manually removing the old record.
+            permissions::auto_reset_stale_screen_recording_if_needed(
+                initial_config.onboarding_completed,
+            );
+
             // Industry-standard launch lifecycle:
             // - Autostart at login (--autostart): stay silent in menu bar / system tray
             // - User manually opens .app / .exe (or permissions missing): show main Settings window
